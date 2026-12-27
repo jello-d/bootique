@@ -126,12 +126,13 @@ stale copy.
 ## Plymouth crashes
 
 A plymouthd crash is never silent and never nags. `check` gives each crash
-it has not seen acknowledged its own `[WARN]`, read from systemd's journal
+it has not seen acknowledged its own `[FAULT]`, read from systemd's journal
 record of the unit's unclean exit (so it sees a crash whatever caught the
 core), with a stack signature marked NEW or KNOWN against the acknowledged
 ones and where the core is. `ack-crashes` records them, after which `check`
-only counts them; a later crash warns again. A crash is a `[WARN]`, not a
-`[FAIL]`: it is not drift, and `install` cannot repair it.
+only counts them; a later crash reports again. A crash is a `[FAULT]`, not
+a `[FAIL]`: a human must act and no `install` can repair it, so it is not
+drift and leaves the exit code alone.
 
 The cores are kept, because systemd's own store ages them out after two
 weeks: `install` and `ack-crashes` both move any core still there into
@@ -139,7 +140,7 @@ weeks: `install` and `ack-crashes` both move any core still there into
 root-only (plymouthd is what reads a typed disk passphrase, so its memory
 may hold one) and only the newest three keep their core; the stack text is
 kept for all. `check` needs the system journal readable (the `adm` group)
-and says so when it is not.
+and says so, as a `[FAULT]`, when it is not.
 
 ## Not the unlock mechanism
 

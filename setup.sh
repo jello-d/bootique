@@ -8,7 +8,7 @@
 #
 #   ./setup.sh install    place both themes + early-KMS; regen initramfs + grub
 #   ./setup.sh uninstall  remove the themes + drop-ins; regen back to plain boot
-#   ./setup.sh check      audit; [OK]/[FAIL]/[WARN] markers; non-zero on drift
+#   ./setup.sh check      audit; [OK]/[FAIL]/[WARN]/[FAULT]; non-zero on drift
 #   ./setup.sh ack-crashes  acknowledge plymouthd crashes check warned about
 #   ./setup.sh test       run the in-repo suite (test/run)
 #   ./setup.sh version    the packaged version
@@ -46,6 +46,9 @@ else _G=; _R=; _Y=; _O=; fi
 ok()   { printf '  %s[OK]%s   %s\n' "$_G" "$_O" "$1"; }
 bad()  { printf '  %s[FAIL]%s %s\n' "$_R" "$_O" "$1"; RC=1; }
 warn() { printf '  %s[WARN]%s %s\n' "$_Y" "$_O" "$1"; }
+# A FAULT: a human must act and no install can repair it, so it is not drift
+# and leaves RC alone; an integrator lists each one where a person reads it.
+fault() { printf '  %s[FAULT]%s %s\n' "$_R" "$_O" "$1"; }
 
 # A REPORTER MUST NOT DIE IN SILENCE, which is what this trap exists to
 # guarantee. Under `set -eu` any command whose non-zero status leaks kills this

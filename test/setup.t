@@ -686,7 +686,7 @@ run uninstall >/dev/null 2>&1 || fail "uninstall failed"
   && fail "uninstall left an empty plymouth-quit-wait.service.d behind"
 run install >/dev/null 2>&1 || fail "install broken after the drop-in probes"
 
-# --- the crash watch is wired in: a crash WARNs, never FAILs, ack clears it -
+# --- the crash watch is wired in: a crash FAULTs, never FAILs; ack clears it
 printf '%s\n' __REALTIME_TIMESTAMP=1790000000000000 _BOOT_ID=b0 \
   EXIT_CODE=dumped EXIT_STATUS=11 UNIT=plymouth-start.service \
   > "$T/journal/exits"
@@ -697,10 +697,10 @@ run install >/dev/null 2>&1 || fail "install with a crash in the journal"
   || fail "install did not preserve the crash's core"
 run check > "$T/o" 2>&1 \
   || fail "a plymouthd crash made check fail: $(cat "$T/o")"
-grep -q '\[WARN\] plymouthd CRASHED' "$T/o" || fail "check silent on a crash"
+grep -q '\[FAULT\] plymouthd CRASHED' "$T/o" || fail "check silent on a crash"
 run ack-crashes > "$T/o" 2>&1 || fail "ack-crashes failed: $(cat "$T/o")"
 run check > "$T/o" 2>&1 || fail "check after ack: $(cat "$T/o")"
-grep -q 'WARN.*CRASHED\|ack-crashes' "$T/o" \
+grep -q 'CRASHED\|ack-crashes' "$T/o" \
   && fail "check still warns of the crash after ack: $(cat "$T/o")"
 grep -q 'OK.*plymouthd crashes: 1 in 1 retained boots, all acknowledged' \
   "$T/o" || fail "check does not count the acknowledged crash: $(cat "$T/o")"

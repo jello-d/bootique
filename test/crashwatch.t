@@ -2,7 +2,7 @@
 # crashwatch.t - the plymouthd crash watch (lib/crashwatch_lib), driven
 # against test/stub-journalctl fixtures and a scratch archive. Asserts: no
 # crash and an unreadable journal each say so; only real crashes count (a
-# TERM is not one); each unacknowledged crash is its own WARN naming its
+# TERM is not one); each unacknowledged crash is its own FAULT naming its
 # stack and its core; install MOVES a core out of the coredump store; ack
 # silences exactly what it acknowledged; a later crash with the same stack
 # reads KNOWN, with another reads NEW; only the newest cores are kept.
@@ -27,6 +27,8 @@ cw() {
     ok()   { printf '[OK] %s\n' "$1"; }
     # shellcheck disable=SC2329 # called by the sourced lib
     warn() { printf '[WARN] %s\n' "$1"; }
+    # shellcheck disable=SC2329 # called by the sourced lib
+    fault() { printf '[FAULT] %s\n' "$1"; }
     # shellcheck disable=SC2329 # called by the sourced lib
     bad()  { printf '[FAIL] %s\n' "$1"; }
     # shellcheck source=lib/crashwatch_lib
@@ -66,7 +68,7 @@ grep -qx '\[OK\] no plymouthd crash in 3 retained boots' "$T/o" \
 # --- an unreadable journal is NOT "no crash" -----------------------------
 : > "$FIX/unreadable"
 cw crash_check > "$T/o"
-grep -q '^\[WARN\] .*crash watch NOT run' "$T/o" \
+grep -q '^\[FAULT\] plymouthd crash watch NOT run' "$T/o" \
   || fail "an unreadable journal read as clean: $(cat "$T/o")"
 cw crash_ack > "$T/o" 2>&1 && fail "ack succeeded on an unreadable journal"
 rm -f "$FIX/unreadable"
@@ -76,17 +78,17 @@ exit_rec "$TA" "$BA" dumped 11; record "$BA" 7a391bad; core "$BA"
 exit_rec "$TB" "$BB" killed 11
 exit_rec 1791500000000000 dddddddd44444444 killed 15
 cw crash_check > "$T/o"
-[ "$(grep -c '^\[WARN\] plymouthd CRASHED' "$T/o")" = 2 ] \
-  || fail "want 2 crash WARNs (TERM is not a crash): $(cat "$T/o")"
+[ "$(grep -c '^\[FAULT\] plymouthd CRASHED' "$T/o")" = 2 ] \
+  || fail "want 2 crash FAULTs (TERM is not a crash): $(cat "$T/o")"
 grep 'CRASHED' "$T/o" | head -n 1 | grep -q 'stack [0-9a-f]\{8\}, NEW;' \
   || fail "the cored crash does not name a NEW stack: $(cat "$T/o")"
 grep -q 'core in the coredump store' "$T/o" \
   || fail "a core in the store is not reported there: $(cat "$T/o")"
 grep 'CRASHED' "$T/o" | tail -n 1 | grep -q 'no stack.*core none captured' \
   || fail "a crash with no record is not said so: $(cat "$T/o")"
-grep -q '^\[WARN\] read, then acknowledge: /pkg/setup.sh ack-crashes' "$T/o" \
-  || fail "the WARN does not name the command: $(cat "$T/o")"
-grep -q FAIL "$T/o" && fail "a crash is not drift; it must never FAIL"
+grep -q '^\[FAULT\] read, then acknowledge: /pkg/setup.sh ack-crashes' "$T/o" \
+  || fail "the FAULT does not name the command: $(cat "$T/o")"
+grep -q '\[FAIL\]' "$T/o" && fail "a crash is not drift; it must never FAIL"
 
 # --- install's half MOVES the core out before it ages out ----------------
 DA=$ARCH/$TA-aaaaaaaa
@@ -104,14 +106,15 @@ cw crash_preserve > "$T/o"
 [ -s "$T/o" ] && fail "a second preserve was not a no-op: $(cat "$T/o")"
 cw crash_check > "$T/o"
 grep -q "core preserved in $DA" "$T/o" || fail "preserved core not reported"
-[ "$(grep -c '^\[WARN\] plymouthd CRASHED' "$T/o")" = 2 ] \
+[ "$(grep -c '^\[FAULT\] plymouthd CRASHED' "$T/o")" = 2 ] \
   || fail "preserving silenced a crash; only ack may"
 
 # --- ack silences exactly what it acknowledged ----------------------------
 cw crash_ack > "$T/o"
 [ "$(wc -l < "$ARCH/acked")" = 2 ] || fail "ack recorded $(cat "$ARCH/acked")"
 cw crash_check > "$T/o"
-grep -q WARN "$T/o" && fail "acknowledged crashes still warn: $(cat "$T/o")"
+grep -q 'FAULT\|WARN' "$T/o" \
+  && fail "acknowledged crashes still report: $(cat "$T/o")"
 grep -qx '\[OK\] plymouthd crashes: 2 in 3 retained boots, all acknowledged' \
   "$T/o" || fail "acknowledged crashes not counted: $(cat "$T/o")"
 cw crash_ack > "$T/o"
@@ -122,7 +125,7 @@ grep -q 'no unacknowledged' "$T/o" || fail "a second ack: $(cat "$T/o")"
 exit_rec "$TC" "$BC" dumped 11; record "$BC" 55aa00ff epoll_wait
 core "$BC"
 cw crash_check > "$T/o"
-[ "$(grep -c '^\[WARN\] plymouthd CRASHED' "$T/o")" = 1 ] \
+[ "$(grep -c '^\[FAULT\] plymouthd CRASHED' "$T/o")" = 1 ] \
   || fail "a new crash after ack: $(cat "$T/o")"
 grep -q 'KNOWN (1 acknowledged)' "$T/o" \
   || fail "the same stack at other addresses is not KNOWN: $(cat "$T/o")"

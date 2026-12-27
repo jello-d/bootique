@@ -40,9 +40,10 @@ already what bootique wants, it cannot tell its own change from a pre-existing
 preference, and leaves it alone.
 .TP
 .B check
-Audit every managed piece; emit [OK]/[FAIL]/[WARN] markers and a non-zero exit
-on drift. Each plymouthd crash not yet acknowledged is a [WARN] (never a
-[FAIL]: a crash is not drift) naming its stack signature, NEW or KNOWN, and
+Audit every managed piece; emit [OK]/[FAIL]/[WARN]/[FAULT] markers and a
+non-zero exit on drift. A [FAULT] needs a human and no install can repair
+it, so it leaves the exit code alone. Each plymouthd crash not yet
+acknowledged is a [FAULT] naming its stack signature, NEW or KNOWN, and
 where its core is.
 .TP
 .B ack-crashes

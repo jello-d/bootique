@@ -12,9 +12,11 @@
 # plymouthd outright, since it outlives the initramfs it was exec'd from).
 # A crash is keyed by the record's realtime stamp plus its boot.
 #
-#   check        [WARN] per unacknowledged crash, never [FAIL]: a crash is
-#                not drift, and apply cannot repair it. Says whether its
-#                stack signature is already known, and where the core is.
+#   check        [FAULT] per unacknowledged crash, never [FAIL]: a crash is
+#                not drift, and no apply can repair it, which is exactly
+#                what FAULT means. It does not set the exit code. Says
+#                whether its stack signature is already known, and where
+#                the core is.
 #   install      preserves every core still in the coredump store (moved
 #                into BS_CRASH_DIR) so the two-week expiry never wins.
 #   ack-crashes  preserves, then records each crash as acknowledged.
@@ -110,13 +112,14 @@ _cw_known() {
   else echo "stack $1, NEW"; fi
 }
 
-# check's half. Every unacknowledged crash is its own [WARN]; acknowledged
+# check's half. Every unacknowledged crash is its own [FAULT]; acknowledged
 # ones are only counted, so a known crash costs one [OK] line and no noise.
 crash_check() {
   if ! command -v "$JOURNALCTL" >/dev/null 2>&1; then
     ok "journalctl absent; plymouthd crash watch skipped"; return 0; fi
   if ! _cw_readable; then
-    warn "system journal unreadable (join adm): plymouthd crash watch NOT run"
+    fault "plymouthd crash watch NOT run: the system journal is unreadable"\
+" (join systemd-journal or adm, then log in again)"
     return 0
   fi
   _boots=$("$JOURNALCTL" -q --no-pager --list-boots 2>/dev/null | wc -l)
@@ -129,13 +132,13 @@ crash_check() {
     _open=$((_open + 1))
     _m="plymouthd CRASHED $(_cw_when "$_ts") ($_unit, signal $_st);"
     _m="$_m $(_cw_known "$(_cw_sig "$_boot")");"
-    warn "$_m core $(_cw_where "$_ts" "$_boot")"
+    fault "$_m core $(_cw_where "$_ts" "$_boot")"
   done <<EOF
 $_list
 EOF
   if [ "$_open" -gt 0 ]; then
     _m="read, then acknowledge: $_root/setup.sh ack-crashes"
-    warn "$_m (keeps the cores in $BS_CRASH_DIR)"
+    fault "$_m (keeps the cores in $BS_CRASH_DIR)"
   elif [ "$_seen" -gt 0 ]; then
     _m="plymouthd crashes: $_seen in $_boots retained boots,"
     ok "$_m all acknowledged"
