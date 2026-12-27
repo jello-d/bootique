@@ -210,4 +210,58 @@ has "$_o" "none no desk declares these monitors"
 lacks "$_o" "^fault"
 pass "a half-registered desk FAULTs; the laptop with strangers does not"
 
+# --- --script: the desk written into a copy of the theme -------------------
+TH=$T/theme.script
+printf '%s\n' 'before = 1;' '# @bootique-desk: the heads go after this' \
+  'after = 1;' > "$TH"
+gen() {   # gen: stdout to $F/out, stderr to $F/err
+  env BS_DRM_ROOT="$F/drm" BS_DESKS="$F/desks" BS_OWNER="${OWNER:-$ME}" \
+    BS_LID="$F/lid" BS_DRM_ORDER="$T/bin/order" ORDER_OUT="$ORDER_OUT" \
+    ORDER_FAIL="$ORDER_FAIL" sh "$S" --script "${1:-$TH}" \
+    > "$F/out" 2> "$F/err"
+  _rc=$?
+  [ "$_rc" = 0 ] || fail "--script exit $_rc: $(cat "$F/err")"
+}
+unchanged() {
+  cmp -s "$F/out" "$TH" || fail "theme changed, expected as is:$NL$(cat \
+    "$F/out")"
+  grep -q "$1" "$F/err" || fail "stderr lacks '$1':$NL$(cat "$F/err")"
+}
+fresh; home; gen
+[ "$(cat "$F/out")" = 'before = 1;
+# @bootique-desk: the heads go after this
+desk_n = 3;
+desk_ui = 2;
+desk_rot[0] = 0;
+desk_lw[0] = 1440;
+desk_lh[0] = 900;
+desk_img[0] = "desk-0.png";
+desk_rot[1] = 90;
+desk_lw[1] = 1440;
+desk_lh[1] = 2560;
+desk_img[1] = "desk-1.png";
+desk_rot[2] = 0;
+desk_lw[2] = 2560;
+desk_lh[2] = 1440;
+desk_img[2] = "desk-2.png";
+after = 1;' ] || fail "--script wrote:$NL$(cat "$F/out")"
+grep -qx 'bootique-desk: desk home' "$F/err" || fail "stderr: $(cat "$F/err")"
+# the primary turned: the label goes on the first UPRIGHT head
+fresh; desk home "$E 0 0 1080 1440 900 builtin" "$A 90 1440 0 1440 2560" \
+  "$B 0 2880 0 2560 1440" ; desk home "$E 180 0 0 1 1" "$A 90 0 0 1 1 primary" \
+  "$B 0 0 0 1 1"
+gen; grep -qx 'desk_ui = 2;' "$F/out" || fail "turned primary: $(cat "$F/out")"
+fresh; desk home "$E 180 0 0 1 1" "$A 90 0 0 1 1" "$B 270 0 0 1 1"; gen
+unchanged "desk not laid out (no upright monitor for the label): mirrored"
+fresh; home; ORDER_FAIL=denied; gen
+unchanged "desk not laid out (the head order is not known): mirrored"
+fresh; gen; unchanged "bootique-desk: none no desk declares these monitors"
+fresh; desk home "$E 45 0 0 1 1"; gen
+unchanged "bootique-desk: fault desk home refused"
+fresh; home; grep -v '@bootique-desk' "$TH" > "$F/nomark"; gen "$F/nomark"
+cmp -s "$F/out" "$F/nomark" || fail "a theme without the marker was changed"
+grep -q "has no '# @bootique-desk' line: mirrored" "$F/err" \
+  || fail "no marker, not said: $(cat "$F/err")"
+pass "--script: the desk written after the marker, or the theme as is"
+
 echo "  ok   desk: all cases"

@@ -89,6 +89,24 @@ unlock_mode = "remote";
 # on a panel nobody can see. ONE line each, in exactly this shape.
 keep_w = 0;
 keep_h = 0;
+# THE DESK, shutdown and reboot only: one screen per monitor, each showing
+# its own slice of the desk's wallpaper, the label and scroll on one upright
+# screen. Written into a COPY of this script, just before the shutdown splash
+# starts, by libexec/bootique-desk, which knows each head's monitor (by EDID)
+# and rotation; this script knows heads only by index and size. The lines it
+# writes go after the marker below. desk_n = 0 (as installed) mirrors.
+#   desk_n      heads it lays out; the live head count must equal it
+#   desk_ui     the head the label and scroll go on: an UPRIGHT one, since
+#               Image.Rotate keeps an image's own size and so clips any
+#               non-square image turned a quarter (plymouth source)
+#   desk_rot[i] 0 90 180 270, the monitor turned clockwise; with
+#   desk_lw[i], desk_lh[i], its logical size on the desk, it validates
+#               head i: the head's aspect must match, else mirrored
+#   desk_img[i] its wallpaper slice, ALREADY turned to the head's scanout
+desk_n = 0;
+desk_ui = -1;
+desk_rot[0] = 0; desk_lw[0] = 0; desk_lh[0] = 0; desk_img[0] = "";
+# @bootique-desk: the desk's heads go after this line
 # The racing window, as ONE fact in seconds plus the tick rate it is counted
 # in. on_refresh is driven at about 50/s by the script plugin (calibrated
 # against a real boot journal, not read from source). race_ticks is DERIVED so
@@ -166,6 +184,54 @@ offlabel = Sprite();
 # NULL, which each loop skips.
 max_heads = 8;
 
+# desk_ok: 1 while the live heads are the ones the desk data describes.
+desk_ok = 0;
+desk_gap = 20000;    # each non-UI head's own region of the scene, apart
+for (i = 0; i < max_heads; i++) {
+  desk_bg[i] = Sprite();
+  desk_bg[i].SetZ(-100);
+  desk_bg[i].SetOpacity(0);
+}
+
+# desk_valid: 1 if the desk applies NOW: shutdown or reboot, the live head
+# count is desk_n, and every head's aspect matches its monitor's logical
+# rect (turned for 90/270) within 2%. Run every tick, like heads(): a head
+# arriving or leaving drops it back to mirrored, never a wrong layout.
+fun desk_valid() {
+  _ok = 0;
+  if (is_off == 1) {
+    if (desk_n > 1) { if (desk_ui >= 0) { _ok = 1; } }
+  }
+  for (_i = 0; _i < max_heads; _i++) {
+    if (_ok == 1) {
+      if (_i < desk_n) {
+        if (Window.GetWidth(_i)) {
+          _lw = desk_lw[_i]; _lh = desk_lh[_i];
+          # Nested ifs, not `||` or a 3-way `&&`: see heads() on operators
+          # this theme has never exercised.
+          if (desk_rot[_i] == 90) { _lw = desk_lh[_i]; _lh = desk_lw[_i]; }
+          if (desk_rot[_i] == 270) { _lw = desk_lh[_i]; _lh = desk_lw[_i]; }
+          _a = Window.GetWidth(_i) * _lh;
+          _d = _a - Window.GetHeight(_i) * _lw;
+          if (_d < 0) { _d = 0 - _d; }
+          if (_d * 50 > _a) { _ok = 0; }
+        } else { _ok = 0; }
+      } else {
+        if (Window.GetWidth(_i)) { _ok = 0; }
+      }
+    }
+  }
+  return _ok;
+}
+
+# desk_x: where head I's region starts. The UI head sits at the origin, so
+# every layout below (written for one screen at 0,0) is unchanged.
+fun desk_x(i) {
+  _x = desk_gap * (i + 1);
+  if (i == desk_ui) { _x = 0; }
+  return _x;
+}
+
 # pick_solo: the index of the head that is keep_w x keep_h, or -1.
 fun pick_solo() {
   _s = -1;
@@ -189,7 +255,8 @@ fun pick_solo() {
 # plymouth set them, unless a solo head was shown before, when they go back
 # to plymouth's own centring.
 fun heads() {
-  solo = pick_solo();
+  desk_ok = desk_valid();
+  if (desk_ok == 1) { solo = desk_ui; } else { solo = pick_solo(); }
   if (solo >= 0) {
     VW = Window.GetWidth(solo); VH = Window.GetHeight(solo);
   } else {
@@ -208,7 +275,11 @@ fun heads() {
         } else {
           if (_i == solo) { Window.SetX(_i, 0); Window.SetY(_i, 0); }
           if (_i != solo) {
-            Window.SetX(_i, -100000); Window.SetY(_i, -100000);
+            if (desk_ok == 1) {
+              Window.SetX(_i, desk_x(_i)); Window.SetY(_i, 0);
+            } else {
+              Window.SetX(_i, -100000); Window.SetY(_i, -100000);
+            }
           }
         }
       }
@@ -436,6 +507,24 @@ fun place_shutdown() {
   }
 }
 
+# place_desk: each desk head's wallpaper slice over its own region, and the
+# one-screen background hidden; off the desk, the reverse.
+fun place_desk() {
+  for (_i = 0; _i < max_heads; _i++) {
+    if (desk_ok == 1 && _i < desk_n) {
+      _im = Image(desk_img[_i]);
+      desk_bg[_i].SetImage(_im.Scale(Window.GetWidth(_i),
+                                     Window.GetHeight(_i)));
+      desk_bg[_i].SetX(desk_x(_i));
+      desk_bg[_i].SetY(0);
+      desk_bg[_i].SetOpacity(1);
+    } else {
+      desk_bg[_i].SetOpacity(0);
+    }
+  }
+  if (desk_ok == 1) { bg.SetOpacity(0); } else { bg.SetOpacity(1); }
+}
+
 # relayout: the single layout pass. Recompute geometry, rescale the bg, and
 # reposition every element from current state. Runs once at startup and again
 # on each panel-size change (see on_refresh). Defined AFTER the helpers it uses.
@@ -446,6 +535,7 @@ fun relayout() {
   if (prompt_shown == 1) { draw_prompt(cur_bullets); }
   place_esc();
   place_shutdown();
+  place_desk();
 }
 
 # feed(): push one line into the rolling tail (deduping consecutive repeats).
@@ -548,9 +638,10 @@ Plymouth.SetMessageFunction(on_message);
 fun on_refresh() {
   tick++;
   # heads() also re-places the kept head after a hotplug re-centred it.
-  _ow = W; _oh = H; _os = solo;
+  _ow = W; _oh = H; _os = solo; _odk = desk_ok;
   heads();
   _changed = 0;
+  if (desk_ok != _odk) { _changed = 1; }
   if (VW != _ow) { _changed = 1; }
   if (VH != _oh) { _changed = 1; }
   if (solo != _os) { _changed = 1; }

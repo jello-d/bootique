@@ -1,0 +1,30 @@
+#!/bin/sh
+# test/vm/desk-prep - runs as root IN the guest (via the 9p share), BEFORE
+# plymouth-prep, for desk-vmcheck. Places the desk matcher and a stand-in
+# for the unit slice 3 will ship: desk-gen.service, which at SHUTDOWN, just
+# before plymouth-poweroff, writes the desk and the theme copy (see
+# desk-gen). Only on the capture boot, like sdhold: the prep boot's own
+# poweroff must not run it.
+set -eux
+L=/usr/local/libexec/bootique-test
+install -d "$L" "$L/colours"
+install -m0755 /mnt/h/desk/bootique-desk /mnt/h/desk/bootique-drm-order \
+  /mnt/h/desk/desk-gen "$L/"
+install -m0644 /mnt/h/desk/colours/*.png "$L/colours/"
+install -m0644 /mnt/h/desk/variant "$L/variant"
+cat > /etc/systemd/system/desk-gen.service <<'U'
+[Unit]
+Description=bootique test: lay the shutdown splash out on the desk
+DefaultDependencies=no
+Before=plymouth-poweroff.service plymouth-reboot.service
+ConditionKernelCommandLine=plymouth.ignore-serial-consoles
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/bootique-test/desk-gen
+StandardOutput=journal+console
+StandardError=journal+console
+[Install]
+WantedBy=poweroff.target reboot.target
+U
+systemctl enable desk-gen.service
+echo "DESKPREP_DONE variant=$(cat "$L/variant")"

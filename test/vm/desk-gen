@@ -1,0 +1,56 @@
+#!/bin/sh
+# test/vm/desk-gen - IN the guest, at shutdown, before plymouth-poweroff.
+# Plays tackup's part (writes /etc/bootique/desks/vm from the LIVE EDIDs)
+# and slice 3's (runs bootique-desk --script and puts the result where
+# plymouth loads it). The real unit will bind-mount a copy; a throwaway
+# guest just overwrites the installed theme.
+#
+# The desk: Virtual-1 upright and primary, Virtual-2 turned 90 (its logical
+# rect is its mode, swapped), Virtual-3 upright. Each head's slice is a
+# solid colour chosen by CONNECTOR (red, magenta, blue; never green, the
+# label's colour), so the host can tell from each output's frame whether
+# plymouth's head i really was the monitor bootique-desk predicted: a wrong
+# order puts a colour on the wrong output.
+# VARIANT (from desk-prep): `desk` lays it out; `mirror` writes a desk that
+# does NOT hold these monitors, so the theme is left as installed; `skew`
+# writes the right desk but Virtual-1's size TRANSPOSED, which the matcher
+# cannot know and only the theme's aspect check can catch. Both negative
+# controls must mirror, exactly as before this work.
+set -u
+L=/usr/local/libexec/bootique-test
+VARIANT=$(cat "$L/variant" 2>/dev/null || echo desk)
+TH=/usr/share/plymouth/themes/bootique
+D=/etc/bootique/desks/vm
+say() { echo "DESKGEN $*"; }
+mkdir -p "$D"
+: > "$D/panels.new"
+for c in /sys/class/drm/card*-Virtual-*; do
+  [ "$(cat "$c/status")" = connected ] || continue
+  n=${c##*/}; n=${n#*-}
+  m=$(head -n 1 "$c/modes"); w=${m%%x*}; h=${m#*x}
+  s=$(sha256sum < "$c/edid" | cut -c1-16)
+  [ "$VARIANT" = mirror ] && s=0000000000000000
+  case $n in
+    Virtual-1) if [ "$VARIANT" = skew ]; then echo "$s 0 0 0 $h $w primary"
+               else echo "$s 0 0 0 $w $h primary"; fi ;;
+    Virtual-2) echo "$s 90 $w 0 $h $w" ;;
+    *) echo "$s 0 0 0 $w $h" ;;
+  esac >> "$D/panels.new"
+  say "panel $n ${w}x$h $s"
+done
+mv "$D/panels.new" "$D/panels"
+chmod 0644 "$D/panels"
+"$L/bootique-desk" | sed 's/^/DESKGEN answer: /'
+"$L/bootique-desk" --script "$TH/bootique.script" > /run/desk.script
+grep '^desk_' /run/desk.script | sed 's/^/DESKGEN script: /'
+"$L/bootique-desk" | awk '$1 == "head" { print $2, $3 }' |
+  while read -r i n; do
+    case $n in
+      Virtual-1) col=red ;; Virtual-2) col=magenta ;; *) col=blue ;;
+    esac
+    cp "$L/colours/$col.png" "$TH/desk-$i.png"
+    say "head $i = $n: $col"
+  done
+cp /run/desk.script "$TH/bootique.script"
+say "done"
+exit 0

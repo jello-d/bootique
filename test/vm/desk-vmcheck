@@ -1,0 +1,167 @@
+#!/bin/sh
+# test/vm/desk-vmcheck - the desk layout of the shutdown splash, proven in a
+# real plymouth: a LUKS guest with ONE virtio-gpu carrying THREE outputs of
+# distinct EDIDs (qemu names each output) and sizes, booted, unlocked, then
+# shut down, every output screendumped while the splash is up.
+#
+#   desk-vmcheck <base-luks.qcow2> <luks-passphrase> desk|mirror|skew [out]
+#
+#   desk    desk-gen (at shutdown, before plymouth-poweroff) writes a desk
+#           from the guest's LIVE EDIDs, runs bootique-desk --script, and
+#           places each head's slice as a solid colour chosen by CONNECTOR;
+#           desk-verify then requires each output to show ITS colour, the
+#           label on output 0 only. A wrong head order shows as a colour on
+#           the wrong output; a failed validation, as a mirrored frame.
+#   mirror  negative control: a desk that holds none of these monitors (the
+#           theme is left as installed); every output must mirror.
+#   skew    negative control for the THEME: the right desk, output 0's size
+#           transposed; only the theme's aspect check can refuse it, and
+#           every output must mirror.
+#
+# Output sizes: qemu enables a virtio-gpu output only once a display client
+# reports a size for it, which `-display none` never does. So the display is
+# `dbus` on a PRIVATE bus (never the session's), and each output gets its
+# size by SetUIInfo: 1280x800, 1920x1080, 1280x720 (16:10, 16:9, 16:9; the
+# last two share an aspect, so only the colour check tells them apart).
+#
+# Needs kvm, qemu (10.x: virtio-gpu `outputs`), OVMF, python3, imagemagick,
+# socat, dbus-daemon, gdbus. Host-side, no sudo. Scratch: /var/tmp/plyvm-desk.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+U="usage: desk-vmcheck <base.qcow2> <passphrase> desk|mirror|skew [out]"
+BASE=${1:?$U}; PASS=${2:?$U}; VARIANT=${3:?$U}
+case $VARIANT in desk|mirror|skew) ;; *) echo "$U" >&2; exit 2 ;; esac
+SCRATCH=${PLYVM_SCRATCH:-/var/tmp/plyvm-desk}
+OUT=${4:-$SCRATCH/shots-$VARIANT}
+GUEST_USER=${PLYVM_USER:-tester}
+GUEST_PASS=${PLYVM_UPASS:-testerpass}
+OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+HEADS=3
+[ -r "$BASE" ] || { echo "desk-vmcheck: no base image $BASE" >&2; exit 2; }
+mkdir -p "$SCRATCH/share/theme" "$SCRATCH/share/desk/colours" "$OUT"
+rm -f "$OUT"/*.ppm "$OUT"/*.png
+cp "$HERE/plymouth-prep" "$HERE/desk-prep" "$SCRATCH/share/"
+for f in bootique.plymouth bootique.script pill.png dot.png \
+    shutdown-bg.png scrim.png; do
+  cp "$REPO/plymouth/$f" "$SCRATCH/share/theme/$f"
+done
+cp "$REPO/background.png" "$SCRATCH/share/theme/background.png"
+cp "$REPO/libexec/bootique-desk" "$REPO/libexec/bootique-drm-order" \
+  "$HERE/desk-gen" "$SCRATCH/share/desk/"
+for c in red:'#ff0000' magenta:'#ff00ff' blue:'#0000ff'; do
+  convert -size 64x64 "xc:${c#*:}" "$SCRATCH/share/desk/colours/${c%%:*}.png"
+done
+echo "$VARIANT" > "$SCRATCH/share/desk/variant"
+echo dracut > "$SCRATCH/share/initrd-mode"
+
+# --- prep: the matcher and desk-gen, then plymouth + theme + initramfs -------
+PREP=$SCRATCH/prep.qcow2
+rm -f "$PREP"; qemu-img create -f qcow2 -b "$BASE" -F qcow2 "$PREP" >/dev/null
+cp "$OVMF_VARS" "$SCRATCH/prep-vars.fd"
+SOCK=$SCRATCH/prep.sock; rm -f "$SOCK"
+_mnt='mount -t 9p -o trans=virtio,version=9p2000.L hostshare /mnt/h'
+_run="mkdir -p /mnt/h && $_mnt && sh /mnt/h/desk-prep"
+_run="$_run && sh /mnt/h/plymouth-prep"
+cat > "$SCRATCH/prep.expect" <<EOF
+timeout 220
+expect (?i)(please unlock|passphrase|unlock disk)
+send $PASS
+timeout 280
+expect login:
+send $GUEST_USER
+timeout 40
+expect (?i)password:
+send $GUEST_PASS
+timeout 40
+expect $GUEST_USER@
+send echo $GUEST_PASS | sudo -S sh -c '$_run'
+timeout 900
+expect PLYPREP_DONE
+timeout 90
+expect (?i)(reboot: Power down|Powering off)
+EOF
+echo "desk-vmcheck: prep boot ($VARIANT) ..."
+qemu-system-x86_64 -enable-kvm -m 2048 -smp 2 \
+  -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
+  -drive if=pflash,format=raw,file="$SCRATCH/prep-vars.fd" \
+  -drive file="$PREP",if=virtio,format=qcow2 \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+  -fsdev local,id=fs0,path="$SCRATCH/share",security_model=none \
+  -device virtio-9p-pci,fsdev=fs0,mount_tag=hostshare \
+  -display none \
+  -chardev socket,id=s0,path="$SOCK",server=on,wait=off -serial chardev:s0 \
+  >"$SCRATCH/prep-qemu.log" 2>&1 &
+QP=$!
+python3 "$HERE/vmexpect" --socket "$SOCK" --script "$SCRATCH/prep.expect" \
+  --log "$SCRATCH/prep-serial.log" --timeout 900 \
+  || { kill "$QP" 2>/dev/null || true; echo "desk-vmcheck: prep FAILED" >&2
+       exit 1; }
+kill "$QP" 2>/dev/null || true; wait "$QP" 2>/dev/null || true
+grep -q "DESKPREP_DONE variant=$VARIANT" "$SCRATCH/prep-serial.log" \
+  || { echo "desk-vmcheck: desk-prep did not run" >&2; exit 1; }
+
+# --- capture: three outputs, unlock, shut down, every output dumped ----------
+CAP=$SCRATCH/cap.qcow2
+rm -f "$CAP"; qemu-img create -f qcow2 -b "$PREP" -F qcow2 "$CAP" >/dev/null
+cp "$OVMF_VARS" "$SCRATCH/cap-vars.fd"
+CSOCK=$SCRATCH/cap.sock; CMON=$SCRATCH/cap-mon.sock
+rm -f "$CSOCK" "$CMON"
+# The private bus, at a FIXED path: a generated address carries
+# `,guid=...`, and qemu's option parser splits on that comma. Its pid is
+# read back and killed by number at exit.
+BUSSOCK=$SCRATCH/bus.sock; rm -f "$BUSSOCK"
+BUS=unix:path=$BUSSOCK
+BUSPID=$(dbus-daemon --session --fork --address="$BUS" --print-pid=1 \
+  --nopidfile)
+case $BUSPID in ''|*[!0-9]*) echo "desk-vmcheck: no private bus" >&2
+  exit 1 ;; esac
+QC=
+cleanup() {
+  [ -n "$QC" ] && { kill "$QC" 2>/dev/null || true; }
+  kill "$BUSPID" 2>/dev/null || true
+}
+trap cleanup EXIT
+_dev='{"driver":"virtio-gpu-pci","id":"gpu0","max_outputs":3,'
+_dev="$_dev"'"edid":true,"outputs":[{"name":"BQLEFT"},{"name":"BQMID"},'
+_dev="$_dev"'{"name":"BQRIGHT"}]}'
+echo "desk-vmcheck: capture boot (three outputs) ..."
+qemu-system-x86_64 -enable-kvm -m 2048 -smp 2 \
+  -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
+  -drive if=pflash,format=raw,file="$SCRATCH/cap-vars.fd" \
+  -drive file="$CAP",if=virtio,format=qcow2 \
+  -vga none -device "$_dev" \
+  -display dbus,addr="$BUS",gl=off \
+  -chardev socket,id=s0,path="$CSOCK",server=on,wait=off -serial chardev:s0 \
+  -monitor unix:"$CMON",server,nowait \
+  >"$SCRATCH/cap-qemu.log" 2>&1 &
+QC=$!
+# Each output's size, once qemu is on the bus. A failed call is fatal: an
+# output left at no size is simply absent, which would test nothing.
+_i=0
+while ! gdbus introspect --address "$BUS" --dest org.qemu \
+    --object-path /org/qemu/Display1/Console_2 >/dev/null 2>&1; do
+  _i=$((_i + 1)); [ "$_i" -lt 30 ] || { echo "desk-vmcheck: qemu never"\
+    "appeared on the bus (see $SCRATCH/cap-qemu.log)" >&2; exit 1; }
+  sleep 1
+done
+for _o in 0:1280:800 1:1920:1080 2:1280:720; do
+  _k=${_o%%:*}; _wh=${_o#*:}
+  gdbus call --address "$BUS" --dest org.qemu \
+    --object-path "/org/qemu/Display1/Console_$_k" \
+    --method org.qemu.Display1.Console.SetUIInfo \
+    300 200 0 0 "${_wh%:*}" "${_wh#*:}" >/dev/null \
+    || { echo "desk-vmcheck: SetUIInfo on output $_k failed" >&2; exit 1; }
+done
+_rc=0
+python3 "$HERE/desk-capture" "$CSOCK" "$CMON" "$OUT" "$PASS" "$HEADS" \
+  > "$SCRATCH/cap-serial.log" 2>&1 || _rc=$?
+wait "$QC" 2>/dev/null || true; QC=
+[ "$_rc" = 0 ] || { echo "desk-vmcheck: FAIL: capture (see" \
+  "$SCRATCH/cap-serial.log)" >&2; exit 1; }
+
+# --- verify ------------------------------------------------------------------
+tr -d '\r' < "$SCRATCH/cap-serial.log" | grep -a 'DESKGEN' || true
+_judge=$VARIANT; [ "$VARIANT" = skew ] && _judge=mirror
+python3 "$HERE/desk-verify" "$OUT" "$_judge" "$HEADS"

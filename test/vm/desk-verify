@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# test/vm/desk-verify - judge desk-capture's shutdown frames. Exits non-zero
+# if any assertion fails.
+#
+#   desk-verify <outdir> desk|mirror <heads>
+#
+# Pure Python over qemu's P6 PPMs (no ImageMagick), per output K:
+#   COLOUR  the four corner patches (outside the centred scrim) are the
+#           slice desk-gen gave that output's CONNECTOR: red, magenta, blue
+#           for Virtual-1..3. The slices were placed by HEAD INDEX as
+#           bootique-desk predicted it, so a colour on the wrong output means
+#           plymouth's head order is not the one predicted.
+#   LABEL   bright-green pixels (the "Shutting down" label and scroll):
+#           present on the UI head (output 0, Virtual-1, the primary), and
+#           NONE on every other output.
+# mirror (the negative control): no output shows a slice colour, and every
+# output shows the label, which is the look before this work.
+#
+# Frames that rendered nothing (all dark) are excluded first; the judged set
+# is the LAST one in which every output rendered and output 0 shows the
+# label, so the splash had settled.
+import glob
+import os
+import sys
+
+OUT, VARIANT, HEADS = sys.argv[1], sys.argv[2], int(sys.argv[3])
+COLOURS = {"red": (1, 0, 0), "magenta": (1, 0, 1), "blue": (0, 0, 1)}
+WANT = ["red", "magenta", "blue"]
+fails = []
+
+
+def ppm(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    parts, i = [], 0
+    while len(parts) < 4:
+        while data[i:i + 1].isspace():
+            i += 1
+        j = i
+        while not data[j:j + 1].isspace():
+            j += 1
+        parts.append(data[i:j])
+        i = j
+    assert parts[0] == b"P6", path
+    w, h, mx = int(parts[1]), int(parts[2]), int(parts[3])
+    # qemu's screendump is 8-bit; a 16-bit PPM would be read as noise.
+    if mx > 255:
+        raise SystemExit("desk-verify: %s is %d-level, not 8-bit" % (path, mx))
+    return w, h, data[i + 1:], mx
+
+
+def mean(img, x0, y0, x1, y1):
+    w, h, px, mx = img
+    r = g = b = n = 0
+    for y in range(int(y0 * h), int(y1 * h), 2):
+        row = y * w * 3
+        for x in range(int(x0 * w), int(x1 * w), 2):
+            o = row + x * 3
+            r += px[o]; g += px[o + 1]; b += px[o + 2]; n += 1
+    return (r / n / mx, g / n / mx, b / n / mx)
+
+
+# Green-dominant PIXELS, counted over every pixel, not a fraction: the
+# label and scroll are small text on a big frame, and the bold label is a
+# darker green than the scroll. A 0.05% fraction of bright green failed the
+# first real run, whose frame visibly drew both (236 bright pixels).
+LABEL_MIN = 1000     # the UI head draws at least this many
+LABEL_MAX = 20       # any other head: none, beyond noise
+def green_count(img):
+    w, h, px, mx = img
+    hit = 0
+    for o in range(0, len(px) - 2, 3):
+        r, g, b = px[o] / mx, px[o + 1] / mx, px[o + 2] / mx
+        if g > 0.35 and g > r + 0.25 and g > b + 0.15:
+            hit += 1
+    return hit
+
+
+def dark(img):
+    return max(mean(img, 0, 0, 1, 1)) < 0.02
+
+
+def colour_of(img):
+    cs = [mean(img, 0.01, 0.01, 0.06, 0.06), mean(img, 0.94, 0.01, 0.99, 0.06),
+          mean(img, 0.01, 0.94, 0.06, 0.99), mean(img, 0.94, 0.94, 0.99, 0.99)]
+    best = None
+    for name, ref in COLOURS.items():
+        if all(max(abs(c[k] - ref[k]) for k in range(3)) < 0.2 for c in cs):
+            best = name
+    return best, cs
+
+
+sets = sorted({os.path.basename(p)[4:6] for p in
+               glob.glob(os.path.join(OUT, "off-*-h0.ppm"))})
+chosen = None
+for s in sets:
+    paths = [os.path.join(OUT, "off-%s-h%d.ppm" % (s, k))
+             for k in range(HEADS)]
+    if not all(os.path.exists(p) for p in paths):
+        continue
+    imgs = [ppm(p) for p in paths]
+    if any(dark(i) for i in imgs):
+        continue
+    if green_count(imgs[0]) >= LABEL_MIN:
+        chosen = (s, imgs)
+if chosen is None:
+    print("desk-verify: FAIL: no frame set with every output rendered and "
+          "the label on output 0 (of %d sets)" % len(sets))
+    sys.exit(1)
+s, imgs = chosen
+print("desk-verify: judging frame set %s (%d outputs)" % (s, len(imgs)))
+for k, img in enumerate(imgs):
+    col, cs = colour_of(img)
+    gf = green_count(img)
+    print("  output %d: %dx%d, slice %s, label pixels %d"
+          % (k, img[0], img[1], col, gf))
+    if VARIANT == "desk":
+        if col != WANT[k]:
+            fails.append("output %d shows %s, wants %s (corners %s)"
+                         % (k, col, WANT[k],
+                            ["%.2f,%.2f,%.2f" % c for c in cs]))
+        if k == 0 and gf < LABEL_MIN:
+            fails.append("output 0 (the UI head) has no label")
+        if k > 0 and gf > LABEL_MAX:
+            fails.append("output %d shows the label; only the UI head may"
+                         % k)
+    else:
+        if col is not None:
+            fails.append("mirror: output %d shows a slice (%s)" % (k, col))
+        if gf < LABEL_MIN:
+            fails.append("mirror: output %d has no label" % k)
+for f in fails:
+    print("desk-verify: FAIL: " + f)
+if fails:
+    sys.exit(1)
+print("desk-verify: PASS (%s)" % VARIANT)

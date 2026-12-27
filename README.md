@@ -157,8 +157,16 @@ So far `check` reports what it would do: the desk this box is at, which
 splash head is which monitor (in the kernel's connector order, which is
 plymouth's), and the main monitor; or why there is no layout (one monitor,
 no desk holds these monitors, monitors on two GPUs). Bad desk data, or a
-known desk with a monitor the data lacks, is a `[FAULT]`. Nothing on
-screen changes yet.
+known desk with a monitor the data lacks, is a `[FAULT]`.
+
+The theme can already draw it: on shutdown and reboot, given the desk
+written into a copy of its script (`bootique-desk --script`), each monitor
+shows its own slice and the label and scroll go on one upright monitor
+(plymouth's image rotation keeps an image's own size, so a quarter-turned
+label would be clipped). It mirrors, as before, whenever the live monitors
+do not match: a different count, or any monitor whose shape is not the one
+the desk says. Nothing installs that copy yet, so nothing on screen changes
+yet.
 
 ## Not the unlock mechanism
 

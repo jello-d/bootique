@@ -137,6 +137,36 @@ the first version of this check passed a mirrored crop. Which display was
 kept is read from the module's own log line on the serial console, not assumed
 from device order. `heads-verify` judges the two frames.
 
+## Desk layout (desk-vmcheck)
+
+The shutdown splash laid out across a desk (`libexec/bootique-desk`), in a
+real plymouth:
+
+    desk-vmcheck <base.qcow2> <passphrase> desk|mirror|skew [outdir]
+
+One virtio-gpu with THREE named outputs (qemu 10's `outputs`), so each has
+its own EDID, as distinct monitors do, and plymouth sees them as one card.
+qemu enables an output only once a display client gives it a size, which
+`-display none` never does, so the display is `dbus` on a PRIVATE bus at a
+fixed socket path (a generated address carries a comma qemu's option parser
+splits on), and `SetUIInfo` sizes them 1280x800, 1920x1080, 1280x720.
+
+`desk-gen` runs at shutdown just before `plymouth-poweroff` (a stand-in for
+the shipped unit): it plays the integrator, writing a desk from the LIVE
+EDIDs with output 2 turned 90, runs `bootique-desk --script`, and gives each
+head a solid colour chosen by its CONNECTOR. `desk-verify` then requires
+each output to show its own colour and the label to be on output 0 only;
+a head order other than the predicted one puts a colour on the wrong output,
+and a failed validation in the theme shows as a mirrored frame. `mirror` is
+a negative control (a desk holding none of these monitors, so the theme
+is left as installed); `skew` is the theme's own (the right desk with output
+0's size transposed, which only the theme's aspect check can refuse). Both
+must show the old mirrored look on every output. `desk-verify` reads qemu's
+8-bit PPMs in pure Python and refuses deeper ones (ImageMagick writes 16-bit
+by default). It counts green-dominant pixels for the label: the bold label is
+a darker green than the scroll, and a bright-green fraction threshold failed
+the first real frame that visibly drew both.
+
 ## Run
 
     # once per suite: drop its cloud image in the scratch dir, from
