@@ -1,0 +1,79 @@
+#!/usr/bin/python3 -I
+# bootique-drm-order - print each DRM card's connectors in the order the
+# kernel lists them, one line per card: `<card> <connector_id>...`.
+#
+# WHY: plymouth numbers its heads (the script's Window.*(i)) in this order:
+# its DRM renderer walks drmModeGetResources' connector array and appends a
+# head per lit connector. That is the kernel's connector LIST order, not
+# connector_id order: ids are allocated lowest-free, so a dock monitor
+# replugged can take a lower id than one already listed ahead of it. Sorting
+# sysfs by id would then predict the wrong head. Read the list itself.
+#
+# Needs read access to /dev/dri/card* (the seat's ACL, or the video group;
+# root at shutdown). A card it cannot open is reported on stderr and makes
+# the exit 1, after every card it could read has been printed. No card at
+# all is exit 1 too: an empty answer must not read as "nothing connected".
+#
+# BS_DEV_DRI overrides /dev/dri, for the test.
+import ctypes
+import glob
+import os
+import sys
+
+
+class Resources(ctypes.Structure):
+    _fields_ = [
+        ("count_fbs", ctypes.c_int),
+        ("fbs", ctypes.POINTER(ctypes.c_uint32)),
+        ("count_crtcs", ctypes.c_int),
+        ("crtcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("count_connectors", ctypes.c_int),
+        ("connectors", ctypes.POINTER(ctypes.c_uint32)),
+        ("count_encoders", ctypes.c_int),
+        ("encoders", ctypes.POINTER(ctypes.c_uint32)),
+        ("min_width", ctypes.c_uint32),
+        ("max_width", ctypes.c_uint32),
+        ("min_height", ctypes.c_uint32),
+        ("max_height", ctypes.c_uint32),
+    ]
+
+
+def main():
+    try:
+        drm = ctypes.CDLL("libdrm.so.2")
+    except OSError as e:
+        print("bootique-drm-order: no libdrm: %s" % e, file=sys.stderr)
+        return 1
+    drm.drmModeGetResources.restype = ctypes.POINTER(Resources)
+    drm.drmModeGetResources.argtypes = [ctypes.c_int]
+    drm.drmModeFreeResources.argtypes = [ctypes.POINTER(Resources)]
+    root = os.environ.get("BS_DEV_DRI", "/dev/dri")
+    cards = sorted(glob.glob(os.path.join(root, "card[0-9]*")))
+    if not cards:
+        print("bootique-drm-order: no card under %s" % root, file=sys.stderr)
+        return 1
+    rc = 0
+    for card in cards:
+        try:
+            fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as e:
+            print("bootique-drm-order: %s: %s" % (card, e.strerror),
+                  file=sys.stderr)
+            rc = 1
+            continue
+        try:
+            res = drm.drmModeGetResources(fd)
+            if not res:
+                # A render-only or display-less card: no connectors to order.
+                continue
+            r = res.contents
+            ids = [str(r.connectors[i]) for i in range(r.count_connectors)]
+            drm.drmModeFreeResources(res)
+            print(" ".join([os.path.basename(card)] + ids))
+        finally:
+            os.close(fd)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

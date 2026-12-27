@@ -168,6 +168,22 @@ or
 Written by an operator or a provisioning layer; bootique reads it and never
 creates or removes it.
 .TP
+.I /etc/bootique/desks/
+Desk layouts, one directory per desk, written by a provisioning layer and
+only read by bootique:
+.I panels
+lists each monitor as
+.I edid-sha16 rot x y w h
+.RB [ builtin ]
+.RB [ primary ],
+and
+.IR edid-sha16 .png
+is its wallpaper slice. Refused unless owned by root and writable by no one
+else.
+.B check
+reports the desk this box is at and its head order; nothing is drawn from
+it yet.
+.TP
 .I /var/lib/bootique/crashes/
 The plymouthd crash archive: one root-only directory per crash with its stack
 text, and its core for the newest three

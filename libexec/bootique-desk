@@ -1,0 +1,281 @@
+#!/bin/sh
+# bootique-desk - which desk is this box at, and which plymouth head will be
+# which of its monitors? Read-only. `setup.sh check` reports its answer; the
+# shutdown splash (and later the unlock screen) is laid out from it.
+#
+# A monitor is known by the sha256 of its sysfs EDID, cut to 16 hex. A desk
+# is a directory under /etc/bootique/desks (tackup writes it, from hwdp):
+#   <desk>/panels   one line per monitor:
+#                   <edid-sha16> <rot> <x> <y> <w> <h> [builtin] [primary]
+#                   rot: degrees the panel is turned CLOCKWISE from native
+#                   landscape, seen from the front (0 90 180 270); x y w h
+#                   its logical rect on the desk.
+#   <desk>/<edid-sha16>.png   that monitor's slice of the desk wallpaper
+# Blank lines and `#` lines are allowed. Any other bad line refuses the
+# whole desk. The file must be owned by root and writable by no one else:
+# root reads it at shutdown.
+#
+# A desk MATCHES when every connected monitor is in its panels file; it is
+# used only when exactly one desk matches. Output, exit 0 always:
+#   fault <text>    zero or more: bad desk data, or monitors that look like
+#                   a known desk with one missing from the registry
+#   then exactly one of
+#   none <text>     no layout: the splash mirrors, as before
+#   desk <name>     followed by:
+#     head <i> <connector> <sha16> <rot> <x> <y> <w> <h> <flags>
+#                   one per connected monitor, in plymouth's head order;
+#                   <i> is `-` when that order could not be read
+#     primary <connector>
+#     order ok | order unread <text>
+#
+# Overrides, for the test: BS_DRM_ROOT (/sys/class/drm), BS_DESKS
+# (/etc/bootique/desks), BS_OWNER (root), BS_LID (/proc/acpi/button/lid),
+# BS_DRM_ORDER (the order command, by default bootique-drm-order beside
+# this script).
+#
+# NO `set -e`: every probe that fails must fall through to an answer.
+set -u
+DRM=${BS_DRM_ROOT:-/sys/class/drm}
+DESKS=${BS_DESKS:-/etc/bootique/desks}
+OWNER=${BS_OWNER:-root}
+LID=${BS_LID:-/proc/acpi/button/lid}
+# shellcheck disable=SC1007  # `CDPATH= cd`: clears CDPATH for one command
+_here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ORDER=${BS_DRM_ORDER:-$_here/bootique-drm-order}
+NL='
+'
+
+_builtin_name() { case $1 in eDP-*|LVDS-*|DSI-*) return 0 ;; esac; return 1; }
+
+# _scan: CONN lines `<card> <name> <id> <sha16>` for every connected
+# connector with a mode, as plymouth would light it. Sets _why and returns 1
+# when one cannot be identified.
+_scan() {
+  CONN=
+  for _c in "$DRM"/card*-*; do
+    [ -d "$_c" ] || continue
+    [ "$(cat "$_c/status" 2>/dev/null)" = connected ] || continue
+    [ -n "$(head -n 1 "$_c/modes" 2>/dev/null)" ] || continue
+    _b=${_c##*/}; _card=${_b%%-*}; _name=${_b#*-}
+    _id=$(cat "$_c/connector_id" 2>/dev/null)
+    case $_id in ''|*[!0-9]*)
+      _why="$_name has no connector_id"; return 1 ;; esac
+    # NOT `[ -s ]`: sysfs reports every binary attribute as size 0, so
+    # the test calls a 384-byte EDID empty (seen on dragonfly). Read it.
+    if [ "$(head -c 1 "$_c/edid" 2>/dev/null | wc -c)" = 0 ]; then
+      _why="$_name has no EDID, so it cannot be identified"; return 1
+    fi
+    _h=$(sha256sum < "$_c/edid" 2>/dev/null | cut -c1-16)
+    case $_h in ????????????????) ;; *)
+      _why="could not hash $_name's EDID"; return 1 ;; esac
+    case "$NL$CONN" in *" $_h$NL"*)
+      _why="two monitors share one EDID ($_h)"; return 1 ;; esac
+    CONN="$CONN$_card $_name $_id $_h$NL"
+  done
+  return 0
+}
+
+# _owned <file>: owned by OWNER, writable by no one else.
+_owned() {
+  _u=$(stat -c %U "$1" 2>/dev/null) || _u=
+  [ "$_u" = "$OWNER" ] || { _why="owned by ${_u:-?}, not $OWNER"; return 1; }
+  if [ -n "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) \
+             2>/dev/null)" ]; then
+    _why="group- or world-writable"; return 1
+  fi
+  return 0
+}
+
+_int() { case $1 in ''|-|*[!0-9-]*|?*-*) return 1 ;; esac; return 0; }
+_pos() { case $1 in ''|0*|*[!0-9]*) return 1 ;; esac; return 0; }
+
+# _line <fields...>: validate one panels line; echo it normalised as
+# `<sha> <rot> <x> <y> <w> <h> <flags>` (flags comma-joined or `-`). On a
+# bad line, echo WHY and return 1 (it runs in a substitution, so a variable
+# set here would be lost).
+_line() {
+  [ "$#" -ge 6 ] && [ "$#" -le 8 ] || { echo "wants 6 to 8 fields"
+    return 1; }
+  case $1 in *[!0-9a-f]*) echo "edid hash '$1' is not hex"; return 1 ;; esac
+  [ "${#1}" = 16 ] || { echo "edid hash '$1' is not 16 hex"; return 1; }
+  case $2 in 0|90|180|270) ;; *) echo "rot '$2' is not 0/90/180/270"
+    return 1 ;; esac
+  if ! _int "$3" || ! _int "$4"; then
+    echo "position '$3 $4' is not integers"; return 1
+  fi
+  if ! _pos "$5" || ! _pos "$6"; then
+    echo "size '$5 $6' is not positive"; return 1
+  fi
+  _f=; _l="$1 $2 $3 $4 $5 $6"; shift 6
+  for _t in "$@"; do
+    case $_t in builtin|primary) ;; *) echo "unknown flag '$_t'"
+      return 1 ;; esac
+    case ",$_f," in *",$_t,"*) echo "flag '$_t' twice"; return 1 ;; esac
+    _f=${_f:+$_f,}$_t
+  done
+  echo "$_l ${_f:--}"
+}
+
+# _load <desk dir>: PANELS = the validated lines, or _why and return 1.
+_load() {
+  _p=$1/panels
+  [ -f "$_p" ] || { _why="no panels file"; return 1; }
+  _owned "$_p" || return 1
+  PANELS=; _n=0; _prim=0
+  while IFS= read -r _r || [ -n "$_r" ]; do
+    _n=$((_n + 1))
+    case $_r in ''|'#'*) continue ;; esac
+    # shellcheck disable=SC2086  # a panels line IS words
+    _v=$(_line $_r) || { _why="line $_n: $_v"; return 1; }
+    case "$NL$PANELS" in *"$NL${_v%% *} "*)
+      _why="line $_n: ${_v%% *} listed twice"; return 1 ;; esac
+    case $_v in *primary*) _prim=$((_prim + 1)) ;; esac
+    PANELS="$PANELS$_v$NL"
+  done < "$_p"
+  [ -n "$PANELS" ] || { _why="no panels listed"; return 1; }
+  [ "$_prim" -le 1 ] || { _why="$_prim panels flagged primary"; return 1; }
+  return 0
+}
+
+# _holds: does PANELS list every connected monitor?
+_holds() {
+  for _h in $(printf '%s' "$CONN" | cut -d' ' -f4); do
+    case "$NL$PANELS" in *"$NL$_h "*) ;; *) return 1 ;; esac
+  done
+  return 0
+}
+
+# _match: MATCHED (names), KNOWN (every valid desk's panels, pooled); a
+# `fault` line per refused desk.
+_match() {
+  MATCHED=; KNOWN=
+  for _d in "$DESKS"/*/; do
+    [ -d "$_d" ] || continue
+    _dn=${_d%/}; _dn=${_dn##*/}
+    case $_dn in *[!A-Za-z0-9._-]*)
+      echo "fault desk '$_dn': name is not [A-Za-z0-9._-]"; continue ;; esac
+    if ! _load "$_d"; then
+      echo "fault desk $_dn refused: $_why"; continue
+    fi
+    KNOWN="$KNOWN$PANELS"
+    if _holds; then MATCHED="$MATCHED $_dn"; MPANELS=$PANELS; fi
+  done
+}
+
+# _unmatched: say why no desk holds these monitors. A FAULT when at least
+# one external monitor is a known desk's: then this IS a desk, and the
+# registry is behind (a new monitor, or a new arrangement, hwdp has not
+# recorded yet). Only the laptop panel, or only strangers: not a desk.
+_unmatched() {
+  _new=; _kn=
+  while read -r _card _name _id _h; do
+    [ -n "$_h" ] || continue
+    case "$NL$KNOWN" in
+      *"$NL$_h "*) _builtin_name "$_name" || _kn="$_kn $_name" ;;
+      *) _new="$_new $_name ($_h)" ;;
+    esac
+  done <<EOF
+$CONN
+EOF
+  if [ -z "$_kn" ]; then
+    echo "none no desk declares these monitors"
+  elif [ -n "$_new" ]; then
+    echo "fault monitors in a known desk (${_kn# }) beside unregistered"\
+      "ones:$_new; let hwdp see this desk in a session, then run tackup"
+    echo "none the desk is not fully registered"
+  else
+    echo "fault every monitor is registered (${_kn# }) but no desk holds"\
+      "them all: let hwdp record this arrangement, then run tackup"
+    echo "none no one desk holds every connected monitor"
+  fi
+}
+
+# _order <card>: ORD = the card's connector ids in the kernel's list order,
+# or _why and return 1.
+_order() {
+  _o=$("$ORDER" 2>&1) || { _why=$(printf '%s' "$_o" | tail -n 1)
+    _why=${_why:-$ORDER failed}; return 1; }
+  ORD=$(printf '%s\n' "$_o" | awk -v c="$1" '$1 == c { $1 = ""; print }')
+  [ -n "$ORD" ] || { _why="the kernel lists no connectors on $1"
+    return 1; }
+  return 0
+}
+
+# _lid_open: the lid reads open (any lid closed: not open).
+_lid_open() {
+  _st=$(cat "$LID"/*/state 2>/dev/null)
+  case $_st in *closed*) return 1 ;; *open*) return 0 ;; esac
+  return 1
+}
+
+# _heads: the `head` lines in plymouth's order (or sysfs order, `-`), then
+# `primary` and `order`. Uses CONN, MPANELS, ORD or _oerr.
+_heads() {
+  _rows=; _i=0
+  for _id in ${ORD:-$(printf '%s' "$CONN" | cut -d' ' -f3)}; do
+    _cn=$(printf '%s' "$CONN" | awk -v i="$_id" '$3 == i { print }')
+    [ -n "$_cn" ] || continue
+    # shellcheck disable=SC2086  # a CONN line and a panels line ARE words
+    set -- $_cn
+    _pl=$(printf '%s' "$MPANELS" | awk -v h="$4" '$1 == h { print }')
+    # shellcheck disable=SC2086
+    set -- "$2" $_pl
+    _ix=$_i; [ -n "$ORD" ] || _ix=-
+    _rows="${_rows}head $_ix $1 $2 $3 $4 $5 $6 $7 $8$NL"
+    _i=$((_i + 1))
+  done
+  printf '%s' "$_rows"
+  _primary "$_rows"
+  if [ -n "$ORD" ]; then echo "order ok"; else echo "order unread $_oerr"; fi
+}
+
+# _primary <head rows>: flagged primary; else the laptop panel with its lid
+# open; else the first unrotated monitor; else the first.
+_primary() {
+  _pr=$(printf '%s' "$1" | awk '$10 ~ /primary/ { print $3; exit }')
+  if [ -z "$_pr" ] && _lid_open; then
+    _pr=$(printf '%s' "$1" | awk '$10 ~ /builtin/ { print $3; exit }')
+  fi
+  [ -n "$_pr" ] || _pr=$(printf '%s' "$1" | awk '$5 == 0 { print $3; exit }')
+  [ -n "$_pr" ] || _pr=$(printf '%s' "$1" | awk 'NR == 1 { print $3 }')
+  echo "primary $_pr"
+}
+
+main() {
+  if ! _scan; then echo "none $_why"; return 0; fi
+  _nc=$(printf '%s' "$CONN" | grep -c .) || _nc=0
+  if [ "$_nc" -lt 2 ]; then echo "none $_nc monitor(s): nothing to lay out"
+    return 0; fi
+  _cards=$(printf '%s' "$CONN" | cut -d' ' -f1 | sort -u | tr '\n' ' ')
+  # shellcheck disable=SC2086  # the card names ARE words
+  set -- $_cards
+  if [ "$#" -gt 1 ]; then
+    echo "none monitors on $# GPUs (${_cards% }): plymouth's head order"\
+      "across GPUs is not predictable"
+    return 0
+  fi
+  [ -d "$DESKS" ] || { echo "none no desks declared ($DESKS)"; return 0; }
+  _match
+  # shellcheck disable=SC2086  # the desk names ARE words
+  set -- $MATCHED
+  case $# in
+    0) _unmatched; return 0 ;;
+    1) ;;
+    *) echo "none ambiguous: desks $* each hold these monitors"
+       return 0 ;;
+  esac
+  echo "desk $1"
+  ORD=; _oerr=
+  _order "${_cards% }" || _oerr=$_why
+  if [ -n "$ORD" ]; then
+    for _id in $(printf '%s' "$CONN" | cut -d' ' -f3); do
+      case " $ORD " in *" $_id "*) ;; *)
+        _oerr="connector $_id is not in the kernel's list"; ORD=; break ;;
+      esac
+    done
+  fi
+  _heads
+}
+
+main
+exit 0

@@ -142,6 +142,24 @@ may hold one) and only the newest three keep their core; the stack text is
 kept for all. `check` needs the system journal readable (the `adm` group)
 and says so, as a `[FAULT]`, when it is not.
 
+## Desk layouts (in progress)
+
+A box at a known desk will lay the splash out across its monitors instead
+of mirroring it: the shutdown and reboot screen first, the unlock screen
+later. A desk is `/etc/bootique/desks/<desk>/`, written by a provisioning
+layer: `panels`, one line per monitor (`<edid-sha16> <rot> <x> <y> <w> <h>
+[builtin] [primary]`, the sha256 of its EDID cut to 16 hex, `rot` the
+degrees the monitor is turned clockwise seen from the front), and
+`<edid-sha16>.png`, that monitor's slice of the wallpaper. bootique only
+reads it, and only if root owns it and no one else can write it.
+
+So far `check` reports what it would do: the desk this box is at, which
+splash head is which monitor (in the kernel's connector order, which is
+plymouth's), and the main monitor; or why there is no layout (one monitor,
+no desk holds these monitors, monitors on two GPUs). Bad desk data, or a
+known desk with a monitor the data lacks, is a `[FAULT]`. Nothing on
+screen changes yet.
+
 ## Not the unlock mechanism
 
 bootique is deliberately **just the look**. It is not fused with the disk-unlock

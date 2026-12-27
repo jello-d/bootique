@@ -158,7 +158,8 @@ run() {
     BS_DRACUT_CONF="$DCONF" BS_FW_ROOT="$FWROOT" BS_HOOK_DST="$HOOK" \
     BS_HEADS_CONF="$HCONF" BS_CMDLINE="${CMDLINE:-}" \
     JOURNALCTL="$HERE/test/stub-journalctl" JOURNAL_FIX="$T/journal" \
-    BS_CRASH_DIR="$T/crashes" \
+    BS_CRASH_DIR="$T/crashes" BS_DESKS="$T/desks" BS_LID="$T/lid" \
+    BS_DRM_ORDER="$T/sbin/drm-order" \
     sh "${SCRIPT:-$HERE/setup.sh}" "$@"
 }
 
@@ -499,7 +500,7 @@ grep -q ':rgba$' "$GAD/.frame.spec" || fail "install did not re-stamp the frame"
 # silently, which is the whole reason that guard exists.
 mkdir -p "$T/repo/plymouth" "$T/repo/grub"
 cp "$HERE/setup.sh" "$T/repo/"; cp "$HERE/background.png" "$T/repo/"
-cp -R "$HERE/lib" "$T/repo/"
+cp -R "$HERE/lib" "$HERE/libexec" "$T/repo/"
 cp -R "$HERE"/plymouth/* "$T/repo/plymouth/"; cp "$HERE"/grub/* "$T/repo/grub/"
 sed -i 's/^unlock_mode = "remote";/unlock_mode =\n  "remote";/' \
   "$T/repo/plymouth/bootique.script"
@@ -578,7 +579,7 @@ run install >/dev/null 2>&1 || fail "install broken after the double uninstall"
 # script is never edited to test it.
 mkdir -p "$T/leakrepo/plymouth" "$T/leakrepo/grub"
 cp "$HERE/background.png" "$T/leakrepo/"
-cp -R "$HERE/lib" "$T/leakrepo/"
+cp -R "$HERE/lib" "$HERE/libexec" "$T/leakrepo/"
 cp -R "$HERE"/plymouth/* "$T/leakrepo/plymouth/"
 cp "$HERE"/grub/* "$T/leakrepo/grub/"
 # Planted AFTER the trap is armed, since the point is to prove the trap
@@ -709,5 +710,50 @@ grep -q 'kept the plymouthd crash archive' "$T/o" \
   || fail "uninstall did not say it kept the crash archive"
 [ -s "$T/crashes/acked" ] || fail "uninstall took the crash archive"
 run install >/dev/null 2>&1 || fail "install after the crash-watch probes"
+
+# --- the desk layout is reported: matched OK, bad data FAULT, a crash FAIL --
+# The matcher is desk.t's; this proves check runs THIS repo's copy through
+# the seams, and maps its answer onto the markers.
+for _c in eDP-1:516 DP-5:600; do
+  mkdir -p "$DRM/card0-${_c%%:*}"
+  echo connected > "$DRM/card0-${_c%%:*}/status"
+  echo 1920x1080 > "$DRM/card0-${_c%%:*}/modes"
+  echo "${_c#*:}" > "$DRM/card0-${_c%%:*}/connector_id"
+  printf 'edid-%s' "${_c%%:*}" > "$DRM/card0-${_c%%:*}/edid"
+done
+_se=$(printf edid-eDP-1 | sha256sum | cut -c1-16)
+_sa=$(printf edid-DP-5 | sha256sum | cut -c1-16)
+printf '#!/bin/sh\necho "card0 600 516"\n' > "$T/sbin/drm-order"
+chmod +x "$T/sbin/drm-order"
+mkdir -p "$T/desks/home"
+printf '%s\n' "$_se 0 0 0 1440 900 builtin" "$_sa 90 1440 0 1440 2560" \
+  > "$T/desks/home/panels"
+chmod 644 "$T/desks/home/panels"
+run check > "$T/o" 2>&1 || fail "check with a matched desk: $(cat "$T/o")"
+grep -q '\[OK\].*desk layout: desk home, heads 0=DP-5@90 1=eDP-1, primary'\
+' eDP-1$' "$T/o" || fail "check did not report the desk: $(cat "$T/o")"
+echo "$_se 45 0 0 1 1" > "$T/desks/home/panels"
+_rc=0; run check > "$T/o" 2>&1 || _rc=$?
+grep -q '\[FAULT\] desk layout: desk home refused: line 1: rot' "$T/o" \
+  || fail "bad desk data was not a FAULT: $(cat "$T/o")"
+grep -q '\[OK\].*desk layout: none (no desk declares' "$T/o" \
+  || fail "no 'none' after a refused desk: $(cat "$T/o")"
+run check >/dev/null 2>&1 || fail "a desk FAULT made check fail (rc)"
+mkdir -p "$T/deskrepo"
+cp -R "$HERE"/* "$T/deskrepo/"
+printf '#!/bin/sh\nexit 3\n' > "$T/deskrepo/libexec/bootique-desk"
+SCRIPT="$T/deskrepo/setup.sh"
+_rc=0; run check > "$T/o" 2>&1 || _rc=$?
+SCRIPT=
+[ "$_rc" = 1 ] || fail "a failing matcher left check at rc $_rc"
+grep -q '\[FAIL\] desk layout: libexec/bootique-desk failed' "$T/o" \
+  || fail "a failing matcher was not named: $(cat "$T/o")"
+rm -f "$T/desks/home/panels" "$T/sbin/drm-order"
+rmdir "$T/desks/home" "$T/desks"
+for _c in eDP-1 DP-5; do
+  rm -f "$DRM/card0-$_c"/status "$DRM/card0-$_c"/modes \
+    "$DRM/card0-$_c"/connector_id "$DRM/card0-$_c"/edid
+  rmdir "$DRM/card0-$_c"
+done
 
 pass "install + idempotent + check + KMS shapes + revert + uninstall"

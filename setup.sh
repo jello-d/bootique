@@ -774,6 +774,44 @@ EOF
   _own_ok "$BS_HEADS_CONF" "unlock-screen dracut conf"
 }
 
+# desk_check: which desk this box is at right now, as the shutdown splash
+# will see it (libexec/bootique-desk decides; this only reports). Read-only.
+# No desk is normal (undocked, a stranger's monitor): OK. Bad desk data,
+# or a known desk with a monitor the registry lacks, is a FAULT: install
+# cannot repair it (tackup writes the desks, from hwdp), and a silent
+# fallback to mirrored is how the layout would rot unseen. A head order it
+# could not read here (no /dev/dri access) is said, not hidden.
+# _desk_head <head line>: `<i>=<conn>`, plus `@<rot>` when it is turned.
+_desk_head() {
+  # shellcheck disable=SC2086  # a head line IS words
+  set -- $1
+  if [ "$5" = 0 ]; then echo "$2=$3"; else echo "$2=$3@$5"; fi
+}
+desk_check() {
+  # It exits 0 on every path it knows; anything else is a bug or a missing
+  # file, and FAILs rather than reading as "no desk".
+  if ! _do=$(sh "$_root/libexec/bootique-desk" 2>&1); then
+    bad "desk layout: libexec/bootique-desk failed: $_do"; return 0
+  fi
+  _dn=; _hs=; _dp=; _dord=
+  while IFS= read -r _l; do
+    case $_l in
+      'fault '*) fault "desk layout: ${_l#fault }" ;;
+      'none '*) ok "desk layout: none (${_l#none }); the splash mirrors" ;;
+      'desk '*) _dn=${_l#desk } ;;
+      'head '*) _hs="$_hs $(_desk_head "$_l")" ;;
+      'primary '*) _dp=${_l#primary } ;;
+      'order ok') _dord= ;;
+      'order unread '*) _dord="; head order NOT checked: ${_l#order unread }"
+        ;;
+      *) bad "desk layout: bootique-desk said '$_l' (a bug)" ;;
+    esac
+  done <<EOF
+$_do
+EOF
+  [ -z "$_dn" ] || ok "desk layout: desk $_dn, heads$_hs, primary $_dp$_dord"
+}
+
 plymouth_install() {
   _load_mode
   echo "$PKG: unlock prompt mode: $_MODE ($_MODE_WHY)"
@@ -1045,6 +1083,7 @@ do_check() {
   else ok "grub-mkconfig absent; boot-menu styling not applicable"; fi
   _STAGE='plymouth assertions'
   if _has_plymouth; then plymouth_check; _any=1
+    _STAGE='desk layout'; desk_check
     _STAGE='plymouthd crash watch'; crash_check
   else ok "plymouth absent; boot splash not applicable"; fi
   _STAGE='check tail'
