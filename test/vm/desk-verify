@@ -24,8 +24,13 @@ import os
 import sys
 
 OUT, VARIANT, HEADS = sys.argv[1], sys.argv[2], int(sys.argv[3])
-COLOURS = {"red": (1, 0, 0), "magenta": (1, 0, 1), "blue": (0, 0, 1)}
-WANT = ["red", "magenta", "blue"]
+COLOURS = {"red": (1, 0, 0), "magenta": (1, 0, 1), "blue": (0, 0, 1),
+           "white": (1, 1, 1)}
+# Each output's four corners (TL, TR, BL, BR). Output 1 is turned 90: its
+# slice's white top-left block lands BOTTOM-left once turned anti-clockwise
+# (top-right if the turn went the wrong way).
+WANT = [["red"] * 4, ["magenta", "magenta", "white", "magenta"],
+        ["blue"] * 4]
 fails = []
 
 
@@ -80,14 +85,17 @@ def dark(img):
     return max(mean(img, 0, 0, 1, 1)) < 0.02
 
 
-def colour_of(img):
+def name_of(c):
+    for name, ref in COLOURS.items():
+        if max(abs(c[k] - ref[k]) for k in range(3)) < 0.2:
+            return name
+    return None
+
+
+def corners(img):
     cs = [mean(img, 0.01, 0.01, 0.06, 0.06), mean(img, 0.94, 0.01, 0.99, 0.06),
           mean(img, 0.01, 0.94, 0.06, 0.99), mean(img, 0.94, 0.94, 0.99, 0.99)]
-    best = None
-    for name, ref in COLOURS.items():
-        if all(max(abs(c[k] - ref[k]) for k in range(3)) < 0.2 for c in cs):
-            best = name
-    return best, cs
+    return [name_of(c) for c in cs]
 
 
 sets = sorted({os.path.basename(p)[4:6] for p in
@@ -110,23 +118,21 @@ if chosen is None:
 s, imgs = chosen
 print("desk-verify: judging frame set %s (%d outputs)" % (s, len(imgs)))
 for k, img in enumerate(imgs):
-    col, cs = colour_of(img)
+    cn = corners(img)
     gf = green_count(img)
-    print("  output %d: %dx%d, slice %s, label pixels %d"
-          % (k, img[0], img[1], col, gf))
+    print("  output %d: %dx%d, corners %s, label pixels %d"
+          % (k, img[0], img[1], cn, gf))
     if VARIANT == "desk":
-        if col != WANT[k]:
-            fails.append("output %d shows %s, wants %s (corners %s)"
-                         % (k, col, WANT[k],
-                            ["%.2f,%.2f,%.2f" % c for c in cs]))
+        if cn != WANT[k]:
+            fails.append("output %d corners %s, want %s" % (k, cn, WANT[k]))
         if k == 0 and gf < LABEL_MIN:
             fails.append("output 0 (the UI head) has no label")
         if k > 0 and gf > LABEL_MAX:
             fails.append("output %d shows the label; only the UI head may"
                          % k)
     else:
-        if col is not None:
-            fails.append("mirror: output %d shows a slice (%s)" % (k, col))
+        if any(c in ("red", "magenta", "blue") for c in cn):
+            fails.append("mirror: output %d shows a slice %s" % (k, cn))
         if gf < LABEL_MIN:
             fails.append("mirror: output %d has no label" % k)
 for f in fails:

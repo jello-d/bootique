@@ -151,13 +151,18 @@ qemu enables an output only once a display client gives it a size, which
 fixed socket path (a generated address carries a comma qemu's option parser
 splits on), and `SetUIInfo` sizes them 1280x800, 1920x1080, 1280x720.
 
-`desk-gen` runs at shutdown just before `plymouth-poweroff` (a stand-in for
-the shipped unit): it plays the integrator, writing a desk from the LIVE
-EDIDs with output 2 turned 90, runs `bootique-desk --script`, and gives each
-head a solid colour chosen by its CONNECTOR. `desk-verify` then requires
-each output to show its own colour and the label to be on output 0 only;
-a head order other than the predicted one puts a colour on the wrong output,
-and a failed validation in the theme shows as a mirrored frame. `mirror` is
+`desk-prep` installs the SHIPPED pieces: the three helpers in
+`/usr/libexec/bootique` and `bootique-desk.service` (its text cut from
+setup.sh's `_desk_unit`, so there is one source), enabled. `desk-gen` plays
+the integrator, at shutdown just before that unit: a desk from the LIVE
+EDIDs, output 2 turned 90, each slice a solid colour chosen by CONNECTOR,
+output 2's portrait with a white block top-left. `desk-verify` requires
+each output's four corners: its own colour, the label on output 0 only, and
+output 2's block BOTTOM-left (turned anti-clockwise, as a clockwise-turned
+monitor needs; the wrong way puts it top-right). A head order other than
+the predicted one puts a colour on the wrong output, and a failed
+validation in the theme shows as a mirrored frame. plymouth-prep installs
+imagemagick for the guest (`extra-packages`, from universe). `mirror` is
 a negative control (a desk holding none of these monitors, so the theme
 is left as installed); `skew` is the theme's own (the right desk with output
 0's size transposed, which only the theme's aspect check can refuse). Both

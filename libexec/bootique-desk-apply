@@ -1,0 +1,113 @@
+#!/bin/sh
+# bootique-desk-apply - at SHUTDOWN or REBOOT, just before plymouth's splash
+# starts (bootique-desk.service), lay the splash out on the desk this box is
+# at: each monitor its own slice of the desk wallpaper, the label and scroll
+# on one upright monitor. Root.
+#
+# HOW: bootique-desk --script writes the desk into a copy of the theme
+# script; the copy, the rest of the theme and each head's slice go into a
+# fresh directory under /run, bind-mounted over the theme directory. Nothing
+# under /usr is written, and the mount goes with the shutdown.
+#
+# SLICES: the integrator ships each monitor's slice in DESK orientation (as
+# it looks on the glass). A head's pixels are drawn in SCANOUT orientation,
+# and plymouth cannot turn an image a quarter without clipping it, so a slice
+# for a monitor turned R degrees clockwise is turned R degrees ANTI-clockwise
+# here (ImageMagick `-rotate -R`): the panel's native left edge is at the top
+# of the glass once it is turned 90 clockwise, so the picture's top row must
+# be the scanout's left column. Turned slices are cached by content and
+# angle in /var/cache/bootique/desk, so only a changed slice costs a turn.
+#
+# FAIL-SAFE: every path that is not sure leaves the theme alone, which
+# mirrors, as before. Exit 0 always, one line saying what it did.
+#
+# Overrides, for test/desk-apply.t: BS_THEMEDIR, BS_DESKS, BS_DESK_RUN,
+# BS_DESK_CACHE, BS_DESK_BIN (where bootique-desk is), BS_CONVERT, BS_OWNER;
+# bootique-desk's own (BS_DRM_ROOT, BS_DRM_ORDER, BS_LID) pass through.
+#
+# NO `set -e`: a probe that fails must fall through to mirrored.
+set -u
+THEME=${BS_THEMEDIR:-/usr/share/plymouth/themes/bootique}
+DESKS=${BS_DESKS:-/etc/bootique/desks}
+RUN=${BS_DESK_RUN:-/run/bootique-desk}
+CACHE=${BS_DESK_CACHE:-/var/cache/bootique/desk}
+CONVERT=${BS_CONVERT:-convert}
+OWNER=${BS_OWNER:-root}
+# shellcheck disable=SC1007  # `CDPATH= cd`: clears CDPATH for one command
+_here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BIN=${BS_DESK_BIN:-$_here/bootique-desk}
+export BS_DESKS="$DESKS" BS_OWNER="$OWNER"
+
+say() { echo "bootique-desk: $*"; }
+mirrored() { say "$1: mirrored"; exit 0; }
+
+# ALREADY IN PLACE: a second run sees its own copy bound over the theme.
+for _d in "$RUN"/theme.*; do
+  [ -d "$_d" ] && [ "$THEME" -ef "$_d" ] && { say "already in place"; exit 0; }
+done
+[ -f "$THEME/bootique.script" ] || mirrored "no theme at $THEME"
+mkdir -p "$RUN" 2>/dev/null || mirrored "cannot make $RUN"
+
+_ans=$(sh "$BIN" 2>&1) || mirrored "bootique-desk failed: $_ans"
+_script=$(sh "$BIN" --script "$THEME/bootique.script" 2>"$RUN/said") || {
+  mirrored "bootique-desk --script failed: $(cat "$RUN/said" 2>/dev/null)"; }
+_said=$(cat "$RUN/said" 2>/dev/null)
+# Laid out only if the script CHANGED: the installed theme already has a
+# `desk_n = 0;` line, so looking for that line reads every theme as a desk.
+if printf '%s\n' "$_script" | cmp -s - "$THEME/bootique.script"; then
+  # Not laid out: bootique-desk said why (no desk, a refused one ...).
+  printf '%s\n' "${_said:-bootique-desk: no desk}"; exit 0
+fi
+_desk=$(printf '%s\n' "$_ans" | awk '$1 == "desk" { print $2; exit }')
+[ -n "$_desk" ] || mirrored "no desk in bootique-desk's answer"
+
+# _owned <file>: owned by OWNER, writable by no one else (root reads it).
+_owned() {
+  [ "$(stat -c %U "$1" 2>/dev/null)" = "$OWNER" ] || return 1
+  [ -z "$(find "$1" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) \
+          2>/dev/null)" ]
+}
+
+# _slice <sha> <rot> <dest>: the head's slice, turned to its scanout.
+_slice() {
+  _src=$DESKS/$_desk/$1.png
+  [ -f "$_src" ] || { _why="no slice $1.png in desk $_desk"; return 1; }
+  _owned "$_src" || { _why="$1.png is not $OWNER's alone"; return 1; }
+  if [ "$2" = 0 ]; then
+    cp "$_src" "$3" 2>/dev/null || { _why="could not copy $1.png"; return 1; }
+    return 0
+  fi
+  _k=$(sha256sum < "$_src" | cut -c1-16)-$2
+  if ! [ -s "$CACHE/$_k.png" ]; then
+    command -v "$CONVERT" >/dev/null 2>&1 \
+      || { _why="$CONVERT absent, cannot turn $1.png"; return 1; }
+    mkdir -p "$CACHE" 2>/dev/null
+    _t=$(mktemp "$CACHE/.turn.XXXXXX" 2>/dev/null) \
+      || { _why="cannot write $CACHE"; return 1; }
+    if ! "$CONVERT" "$_src" -rotate "-$2" "png:$_t" 2>/dev/null; then
+      rm -f "$_t"; _why="could not turn $1.png"; return 1
+    fi
+    mv "$_t" "$CACHE/$_k.png" || { rm -f "$_t"; _why="cache write failed"
+      return 1; }
+  fi
+  cp "$CACHE/$_k.png" "$3" 2>/dev/null || { _why="could not copy $_k.png"
+    return 1; }
+}
+
+_new=$(mktemp -d "$RUN/theme.XXXXXX" 2>/dev/null) \
+  || mirrored "cannot make a theme copy under $RUN"
+cp -p "$THEME"/* "$_new"/ 2>/dev/null || mirrored "could not copy the theme"
+printf '%s\n' "$_script" > "$_new/bootique.script" \
+  || mirrored "could not write the desk script"
+_n=0
+while read -r _k _i _c _h _r _rest; do
+  [ "$_k" = head ] || continue
+  _slice "$_h" "$_r" "$_new/desk-$_i.png" || mirrored "$_why"
+  _n=$((_n + 1))
+done <<EOF
+$_ans
+EOF
+_e=$(mount --bind "$_new" "$THEME" 2>&1) \
+  || mirrored "could not put the copy in place ($_e)"
+say "desk $_desk laid out on $_n monitors"
+exit 0

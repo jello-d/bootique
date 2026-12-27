@@ -36,7 +36,11 @@ echo "PLYPREP_NET_OK iface=$IFACE"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y plymouth plymouth-label
+# A driver may ask for more (desk-vmcheck: imagemagick, which the desk
+# unit turns slices with): one package name per line in extra-packages.
+# shellcheck disable=SC2046  # package names ARE words
+apt-get install -y plymouth plymouth-label \
+  $(cat /mnt/h/extra-packages 2>/dev/null)
 
 DEST=/usr/share/plymouth/themes/bootique
 install -d "$DEST"

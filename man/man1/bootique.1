@@ -181,8 +181,22 @@ and
 is its wallpaper slice. Refused unless owned by root and writable by no one
 else.
 .B check
-reports the desk this box is at and its head order; nothing is drawn from
-it yet.
+reports the desk this box is at and its head order.
+.TP
+.I /etc/systemd/system/bootique-desk.service
+Lays the shutdown and reboot splash out on the desk, just before plymouth
+starts it: each monitor its own slice, the label on one upright monitor.
+It binds a copy of the theme over the theme directory for that shutdown
+only. Enabled into plymouth's four shutdown units.
+.TP
+.I /usr/libexec/bootique/
+The desk helpers the unit runs:
+.BR bootique-desk " (the matcher),"
+.BR bootique-drm-order " (the kernel's connector order) and"
+.BR bootique-desk-apply .
+.TP
+.I /var/cache/bootique/desk/
+Wallpaper slices turned to their monitor's scanout, by content and angle.
 .TP
 .I /var/lib/bootique/crashes/
 The plymouthd crash archive: one root-only directory per crash with its stack

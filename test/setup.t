@@ -129,12 +129,21 @@ LSFS=lsinitramfs; LSRD=absent-lsinitrd
 # Pinned too, so a test can make the generator ABSENT by name rather
 # than by moving a stub and hoping the host has no real one.
 UPD=update-initramfs
-# systemd is only ever asked to RELOAD here, so the stub records the calls and
-# a test can assert the reload happened exactly when the drop-in changed.
+# The stub records every call, so a test can assert the reload happened
+# exactly when the drop-in changed, and keeps enable state in a file for the
+# desk unit (is-enabled answers from it, as systemctl does).
 SCTL_LOG=$T/systemctl.calls
+SCTL_EN=$T/systemctl.enabled
 cat > "$T/sbin/systemctl" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$SCTL_LOG"
+case "\$1" in
+  is-enabled) if [ -f "$SCTL_EN" ]; then echo enabled; exit 0; fi
+              echo disabled; exit 1 ;;
+  enable) : > "$SCTL_EN" ;;
+  disable) rm -f "$SCTL_EN" ;;
+esac
+exit 0
 EOF
 chmod 755 "$T/sbin/systemctl"
 QWDROP=$T/etc/systemd/system/plymouth-quit-wait.service.d/10-bootique.conf
@@ -159,7 +168,9 @@ run() {
     BS_HEADS_CONF="$HCONF" BS_CMDLINE="${CMDLINE:-}" \
     JOURNALCTL="$HERE/test/stub-journalctl" JOURNAL_FIX="$T/journal" \
     BS_CRASH_DIR="$T/crashes" BS_DESKS="$T/desks" BS_LID="$T/lid" \
-    BS_DRM_ORDER="$T/sbin/drm-order" \
+    BS_DRM_ORDER="$T/sbin/drm-order" BS_LIBEXEC_DIR="$T/libexec-bq" \
+    BS_DESK_UNIT="$T/etc/systemd/system/bootique-desk.service" \
+    BS_DESK_CACHE="$T/cache-desk" \
     sh "${SCRIPT:-$HERE/setup.sh}" "$@"
 }
 
@@ -622,7 +633,8 @@ run check >/dev/null 2>&1 || fail "check drifted on the drop-in it just wrote"
 grep -q 'daemon-reload' "$SCTL_LOG" || fail "install never reloaded systemd"
 : > "$SCTL_LOG"
 run install >/dev/null 2>&1 || fail "second install failed"
-[ -s "$SCTL_LOG" ] && fail "an unchanged drop-in still reloaded systemd"
+grep -q daemon-reload "$SCTL_LOG" \
+  && fail "an unchanged drop-in still reloaded systemd"
 
 # DRIFT: a hand-edited drop-in must be reported, not passed over.
 printf '[Service]\nExecStartPost=/bin/true\n' > "$QWDROP"
@@ -755,5 +767,52 @@ for _c in eDP-1 DP-5; do
     "$DRM/card0-$_c"/connector_id "$DRM/card0-$_c"/edid
   rmdir "$DRM/card0-$_c"
 done
+
+# --- the desk unit: placed, enabled, checked, removed ------------------------
+DU=$T/etc/systemd/system/bootique-desk.service
+LX=$T/libexec-bq
+rm -f "$SCTL_EN"; : > "$SCTL_LOG"
+run install > "$T/o" 2>&1 || fail "install (desk unit): $(cat "$T/o")"
+for _n in bootique-desk bootique-drm-order bootique-desk-apply; do
+  cmp -s "$HERE/libexec/$_n" "$LX/$_n" || fail "desk helper $_n not placed"
+  [ "$(stat -c %a "$LX/$_n")" = 755 ] || fail "desk helper $_n not 0755"
+done
+grep -qx "ExecStart=$LX/bootique-desk-apply" "$DU" \
+  || fail "the unit does not run the placed helper: $(cat "$DU")"
+for _u in poweroff reboot halt kexec; do
+  grep -q "^Before=.*plymouth-$_u.service" "$DU" \
+    || fail "the unit is not ordered before plymouth-$_u"
+  grep -q "^WantedBy=.*plymouth-$_u.service" "$DU" \
+    || fail "the unit is not wanted by plymouth-$_u"
+done
+grep -qx 'enable bootique-desk.service' "$SCTL_LOG" \
+  || fail "install did not enable the unit: $(cat "$SCTL_LOG")"
+run check > "$T/o" 2>&1 || fail "check after the desk install: $(cat "$T/o")"
+grep -q '\[OK\].*bootique-desk.service enabled' "$T/o" \
+  || fail "check did not report the unit enabled"
+: > "$SCTL_LOG"; run install >/dev/null 2>&1
+grep -q '^enable' "$SCTL_LOG" && fail "an enabled unit was enabled again"
+rm -f "$SCTL_EN"
+_rc=0; run check > "$T/o" 2>&1 || _rc=$?
+[ "$_rc" = 1 ] || fail "a disabled desk unit left check at rc $_rc"
+grep -q '\[FAIL\] bootique-desk.service not enabled (install)' "$T/o" \
+  || fail "a disabled unit was not named: $(cat "$T/o")"
+run install >/dev/null 2>&1
+echo '# hand edit' >> "$LX/bootique-desk"
+_rc=0; run check > "$T/o" 2>&1 || _rc=$?
+[ "$_rc" = 1 ] || fail "a stale desk helper left check at rc $_rc"
+grep -q '\[FAIL\] desk helper bootique-desk missing or stale' "$T/o" \
+  || fail "a stale helper was not named"
+run install >/dev/null 2>&1
+mkdir -p "$T/cache-desk"; echo x > "$T/cache-desk/abc-90.png"
+echo keep > "$T/cache-desk/not-ours.txt"
+run uninstall >/dev/null 2>&1 || fail "uninstall (desk unit)"
+[ -e "$DU" ] && fail "uninstall left the desk unit"
+[ -e "$SCTL_EN" ] && fail "uninstall did not disable the desk unit"
+[ -d "$LX" ] && fail "uninstall left the desk helpers: $(ls "$LX")"
+[ -e "$T/cache-desk/abc-90.png" ] && fail "uninstall left a turned slice"
+[ -e "$T/cache-desk/not-ours.txt" ] || fail "uninstall took a foreign file"
+rm -f "$T/cache-desk/not-ours.txt"; rmdir "$T/cache-desk"
+run install >/dev/null 2>&1 || fail "install after the desk-unit probes"
 
 pass "install + idempotent + check + KMS shapes + revert + uninstall"

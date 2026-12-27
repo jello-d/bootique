@@ -142,31 +142,36 @@ may hold one) and only the newest three keep their core; the stack text is
 kept for all. `check` needs the system journal readable (the `adm` group)
 and says so, as a `[FAULT]`, when it is not.
 
-## Desk layouts (in progress)
+## Desk layouts
 
-A box at a known desk will lay the splash out across its monitors instead
-of mirroring it: the shutdown and reboot screen first, the unlock screen
-later. A desk is `/etc/bootique/desks/<desk>/`, written by a provisioning
-layer: `panels`, one line per monitor (`<edid-sha16> <rot> <x> <y> <w> <h>
-[builtin] [primary]`, the sha256 of its EDID cut to 16 hex, `rot` the
-degrees the monitor is turned clockwise seen from the front), and
-`<edid-sha16>.png`, that monitor's slice of the wallpaper. bootique only
-reads it, and only if root owns it and no one else can write it.
-
-So far `check` reports what it would do: the desk this box is at, which
-splash head is which monitor (in the kernel's connector order, which is
-plymouth's), and the main monitor; or why there is no layout (one monitor,
-no desk holds these monitors, monitors on two GPUs). Bad desk data, or a
-known desk with a monitor the data lacks, is a `[FAULT]`.
-
-The theme can already draw it: on shutdown and reboot, given the desk
-written into a copy of its script (`bootique-desk --script`), each monitor
-shows its own slice and the label and scroll go on one upright monitor
-(plymouth's image rotation keeps an image's own size, so a quarter-turned
-label would be clipped). It mirrors, as before, whenever the live monitors
-do not match: a different count, or any monitor whose shape is not the one
-the desk says. Nothing installs that copy yet, so nothing on screen changes
+At a known desk the shutdown and reboot splash is laid out across its
+monitors instead of mirrored: each monitor shows its own slice of the desk
+wallpaper, and the label and scroll go on one upright monitor (the main
+one if it is upright; plymouth's image rotation keeps an image's own size,
+so a quarter-turned label would be clipped). The unlock screen is not done
 yet.
+
+A desk is `/etc/bootique/desks/<desk>/`, written by a provisioning layer:
+`panels`, one line per monitor (`<edid-sha16> <rot> <x> <y> <w> <h>
+[builtin] [primary]`, the sha256 of its EDID cut to 16 hex, `rot` the
+degrees the monitor is turned clockwise seen from the front, `w h` its
+logical size), and `<edid-sha16>.png`, that monitor's slice as it should
+look on the glass. bootique only reads it, and only if root owns it and no
+one else can write it.
+
+`bootique-desk.service`, enabled into plymouth's shutdown units, runs just
+before the splash. It matches the connected monitors (by EDID) to a desk,
+predicts which splash head is which monitor (the kernel's connector order,
+which is plymouth's), turns each slice to its monitor's scanout (cached in
+`/var/cache/bootique/desk`), and binds a copy of the theme with the desk
+written into it over the theme directory, for this shutdown only; nothing
+under `/usr` is written. The theme re-checks the live monitors on every
+frame (count, and each one's shape against the desk) and mirrors, as
+before, on any mismatch. So does every case the unit is not sure of.
+
+`check` reports the desk this box is at, its head order and the main
+monitor, or why there is no layout. Bad desk data, or a known desk with a
+monitor the data lacks, is a `[FAULT]`.
 
 ## Not the unlock mechanism
 

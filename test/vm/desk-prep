@@ -1,22 +1,36 @@
 #!/bin/sh
 # test/vm/desk-prep - runs as root IN the guest (via the 9p share), BEFORE
-# plymouth-prep, for desk-vmcheck. Places the desk matcher and a stand-in
-# for the unit slice 3 will ship: desk-gen.service, which at SHUTDOWN, just
-# before plymouth-poweroff, writes the desk and the theme copy (see
-# desk-gen). Only on the capture boot, like sdhold: the prep boot's own
-# poweroff must not run it.
+# plymouth-prep, for desk-vmcheck. Installs what setup.sh install would for
+# the desk: the three helpers in /usr/libexec/bootique and the unit (its
+# text taken from setup.sh's _desk_unit by the driver), enabled into
+# plymouth's shutdown units. Plus the integrator stand-in, desk-gen.service,
+# ordered before it, on the capture boot only (like sdhold: the prep boot's
+# own poweroff must not run it). plymouth-prep installs imagemagick
+# (extra-packages), which the unit turns slices with.
 set -eux
 L=/usr/local/libexec/bootique-test
 install -d "$L" "$L/colours"
-install -m0755 /mnt/h/desk/bootique-desk /mnt/h/desk/bootique-drm-order \
-  /mnt/h/desk/desk-gen "$L/"
+install -m0755 /mnt/h/desk/desk-gen "$L/"
 install -m0644 /mnt/h/desk/colours/*.png "$L/colours/"
 install -m0644 /mnt/h/desk/variant "$L/variant"
+# imagemagick is in universe, which the base's sources do not carry
+# (plymouth-prep's apt-get update reads this).
+. /etc/os-release
+echo "deb http://archive.ubuntu.com/ubuntu $VERSION_CODENAME universe" \
+  > /etc/apt/sources.list.d/bootique-test-universe.list
+X=/usr/libexec/bootique
+install -d "$X"
+for f in bootique-desk bootique-drm-order bootique-desk-apply; do
+  install -m0755 "/mnt/h/desk/$f" "$X/$f"
+done
+install -m0644 /mnt/h/desk/bootique-desk.service \
+  /etc/systemd/system/bootique-desk.service
+systemctl enable bootique-desk.service
 cat > /etc/systemd/system/desk-gen.service <<'U'
 [Unit]
-Description=bootique test: lay the shutdown splash out on the desk
+Description=bootique test: the integrator's desk, from the live EDIDs
 DefaultDependencies=no
-Before=plymouth-poweroff.service plymouth-reboot.service
+Before=bootique-desk.service plymouth-poweroff.service plymouth-reboot.service
 ConditionKernelCommandLine=plymouth.ignore-serial-consoles
 [Service]
 Type=oneshot
@@ -27,4 +41,9 @@ StandardError=journal+console
 WantedBy=poweroff.target reboot.target
 U
 systemctl enable desk-gen.service
+# The shipped unit logs to the journal; on the capture boot, echo it to the
+# console as well, so its one line lands in the serial log.
+mkdir -p /etc/systemd/system/bootique-desk.service.d
+printf '[Service]\nStandardOutput=journal+console\n' \
+  > /etc/systemd/system/bootique-desk.service.d/console.conf
 echo "DESKPREP_DONE variant=$(cat "$L/variant")"

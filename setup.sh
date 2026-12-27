@@ -385,6 +385,14 @@ BS_DRACUT_CONF=${BS_DRACUT_CONF:-/etc/dracut.conf.d/90-bootique-kms.conf}
 # it. A box that is not on dracut gets neither, and stays mirrored.
 BS_HEADS_MODDIR=${BS_HEADS_MODDIR:-$BS_DRACUT_MODDIR/90bootique-heads}
 BS_HEADS_CONF=${BS_HEADS_CONF:-/etc/dracut.conf.d/91-bootique-heads.conf}
+# THE DESK (libexec/bootique-desk-apply): at shutdown and reboot, a unit
+# ordered before plymouth's splash lays it out on the desk this box is at.
+# Root runs all three helpers, so they are root's, in /usr; the unit is
+# enabled INTO plymouth's four shutdown units (WantedBy), so it runs only
+# when one of them does. Turned wallpaper slices are cached under /var.
+BS_LIBEXEC_DIR=${BS_LIBEXEC_DIR:-/usr/libexec/bootique}
+BS_DESK_UNIT=${BS_DESK_UNIT:-/etc/systemd/system/bootique-desk.service}
+BS_DESK_CACHE=${BS_DESK_CACHE:-/var/cache/bootique/desk}
 BS_FW_ROOT=${BS_FW_ROOT:-/lib/firmware}
 UPDATE_INITRAMFS=${UPDATE_INITRAMFS:-update-initramfs}
 UPDATE_ALTERNATIVES=${UPDATE_ALTERNATIVES:-update-alternatives}
@@ -774,6 +782,93 @@ EOF
   _own_ok "$BS_HEADS_CONF" "unlock-screen dracut conf"
 }
 
+# THE DESK UNIT. The helpers, and the unit, generated so ExecStart names
+# where the helpers really are.
+_desk_files() { echo bootique-desk bootique-drm-order bootique-desk-apply; }
+_desk_name() { basename "$BS_DESK_UNIT"; }
+_desk_unit() {
+  _u='plymouth-poweroff.service plymouth-reboot.service'
+  _u="$_u plymouth-halt.service plymouth-kexec.service"
+  printf '%s\n' \
+    '# bootique: lay the shutdown splash out on the desk this box is at.' \
+    '# Written by setup.sh install; removed by setup.sh uninstall.' \
+    '[Unit]' \
+    'Description=bootique: the shutdown splash on this desk' \
+    'DefaultDependencies=no' "Before=$_u" \
+    'ConditionKernelCommandLine=splash' \
+    'ConditionKernelCommandLine=!nosplash' \
+    'ConditionKernelCommandLine=!plymouth.enable=0' \
+    'ConditionPathIsDirectory=/etc/bootique/desks' \
+    '[Service]' 'Type=oneshot' \
+    "ExecStart=$BS_LIBEXEC_DIR/bootique-desk-apply" \
+    '# A Wants, not a Requires: a hung run delays the splash, never blocks.' \
+    'TimeoutStartSec=15' \
+    '[Install]' "WantedBy=$_u"
+}
+# _desk_enabled: systemctl says the unit is enabled. Absent systemctl: no.
+_desk_enabled() {
+  [ "$("$SYSTEMCTL" is-enabled "$(_desk_name)" 2>/dev/null)" = enabled ]
+}
+place_desk() {
+  for _n in $(_desk_files); do
+    cmp -s "$_root/libexec/$_n" "$BS_LIBEXEC_DIR/$_n" 2>/dev/null && continue
+    sudo install -D -m 0755 -o root -g root "$_root/libexec/$_n" \
+      "$BS_LIBEXEC_DIR/$_n"
+    echo "$PKG: wrote desk helper $_n"
+  done
+  _tmp=$(mktemp); _desk_unit > "$_tmp"
+  if ! cmp -s "$_tmp" "$BS_DESK_UNIT" 2>/dev/null; then
+    sudo install -D -m 0644 -o root -g root "$_tmp" "$BS_DESK_UNIT"
+    echo "$PKG: wrote $(_desk_name)"; NEED_DAEMON_RELOAD=1
+  fi
+  rm -f "$_tmp"
+  if ! command -v "$SYSTEMCTL" >/dev/null 2>&1; then
+    echo "$PKG: $SYSTEMCTL absent; $(_desk_name) NOT enabled" >&2
+  elif ! _desk_enabled; then
+    sudo "$SYSTEMCTL" enable "$(_desk_name)" >/dev/null 2>&1 \
+      && echo "$PKG: enabled $(_desk_name)" \
+      || echo "$PKG: could not enable $(_desk_name)" >&2
+  fi
+  return 0
+}
+# _rm_desk: disable, then remove file by file (no rm -r on a variable); the
+# cache's turned slices by name pattern; each directory only if empty.
+_rm_desk() {
+  if [ -e "$BS_DESK_UNIT" ]; then
+    if _desk_enabled; then
+      sudo "$SYSTEMCTL" disable "$(_desk_name)" >/dev/null 2>&1 || :
+    fi
+    sudo rm -f "$BS_DESK_UNIT"; NEED_DAEMON_RELOAD=1
+    echo "$PKG: removed $(_desk_name)"
+  fi
+  for _n in $(_desk_files); do
+    if [ -e "$BS_LIBEXEC_DIR/$_n" ]; then sudo rm -f "$BS_LIBEXEC_DIR/$_n"; fi
+  done
+  [ -d "$BS_LIBEXEC_DIR" ] && sudo rmdir "$BS_LIBEXEC_DIR" 2>/dev/null || :
+  if [ -d "$BS_DESK_CACHE" ]; then
+    sudo find "$BS_DESK_CACHE" -maxdepth 1 -type f -name '*.png' -delete
+    sudo rmdir "$BS_DESK_CACHE" 2>/dev/null || :
+  fi
+  return 0
+}
+# desk_unit_check: the helpers and the unit current and root's, and the
+# unit ENABLED. Enabled is the live state for a shutdown oneshot: it never
+# stays running, and "will it run" is exactly whether it is wanted.
+desk_unit_check() {
+  for _n in $(_desk_files); do
+    _same "$_root/libexec/$_n" "$BS_LIBEXEC_DIR/$_n" \
+      "desk helper $_n current" "desk helper $_n missing or stale (install)"
+    _own_ok "$BS_LIBEXEC_DIR/$_n" "desk helper $_n"
+  done
+  _du=$(mktemp); _desk_unit > "$_du"
+  _same "$_du" "$BS_DESK_UNIT" "$(_desk_name) current" \
+    "$(_desk_name) missing or stale (install)"
+  rm -f "$_du"
+  _own_ok "$BS_DESK_UNIT" "$(_desk_name)"
+  if _desk_enabled; then ok "$(_desk_name) enabled (runs before the splash)"
+  else bad "$(_desk_name) not enabled (install)"; fi
+}
+
 # desk_check: which desk this box is at right now, as the shutdown splash
 # will see it (libexec/bootique-desk decides; this only reports). Read-only.
 # No desk is normal (undocked, a stranger's monitor): OK. Bad desk data,
@@ -821,6 +916,7 @@ plymouth_install() {
   place_quitwait
   place_kms
   place_heads
+  place_desk
 }
 
 plymouth_check() {
@@ -871,6 +967,7 @@ EOF
   rm -f "$_qw"
   _plymouth_root_check
   heads_check
+  desk_unit_check
   return 0
 }
 
@@ -1056,6 +1153,7 @@ do_uninstall() {
   # Leave no empty .d behind. rmdir only ever removes an EMPTY directory, so
   # it cannot take anything else's drop-in with it.
   _rm_heads uninstall
+  _rm_desk
   _qwdir=$(dirname "$BS_QUITWAIT_DROPIN")
   [ -d "$_qwdir" ] && sudo rmdir "$_qwdir" 2>/dev/null || :
   revert_quiet_boot

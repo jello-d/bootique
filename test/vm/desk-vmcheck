@@ -49,10 +49,23 @@ for f in bootique.plymouth bootique.script pill.png dot.png \
 done
 cp "$REPO/background.png" "$SCRATCH/share/theme/background.png"
 cp "$REPO/libexec/bootique-desk" "$REPO/libexec/bootique-drm-order" \
-  "$HERE/desk-gen" "$SCRATCH/share/desk/"
-for c in red:'#ff0000' magenta:'#ff00ff' blue:'#0000ff'; do
+  "$REPO/libexec/bootique-desk-apply" "$HERE/desk-gen" "$SCRATCH/share/desk/"
+# The unit exactly as setup.sh writes it: its _desk_unit, alone, evaluated
+# in a subshell (never setup.sh itself, whose bare run INSTALLS).
+sed -n '/^_desk_unit() {/,/^}/p' "$REPO/setup.sh" > "$SCRATCH/desk-unit.sh"
+grep -q '^_desk_unit() {' "$SCRATCH/desk-unit.sh" \
+  || { echo "desk-vmcheck: no _desk_unit in setup.sh" >&2; exit 2; }
+# shellcheck disable=SC2034,SC1091  # _desk_unit reads it; a generated file
+( BS_LIBEXEC_DIR=/usr/libexec/bootique; . "$SCRATCH/desk-unit.sh"
+  _desk_unit ) > "$SCRATCH/share/desk/bootique-desk.service"
+echo imagemagick > "$SCRATCH/share/extra-packages"
+for c in red:'#ff0000' blue:'#0000ff'; do
   convert -size 64x64 "xc:${c#*:}" "$SCRATCH/share/desk/colours/${c%%:*}.png"
 done
+# Virtual-2's slice, portrait in desk orientation, white block top-left.
+convert -size 1080x1920 xc:'#ff00ff' -fill white \
+  -draw 'rectangle 0,0 199,199' \
+  "$SCRATCH/share/desk/colours/magenta-marked.png"
 echo "$VARIANT" > "$SCRATCH/share/desk/variant"
 echo dracut > "$SCRATCH/share/initrd-mode"
 
