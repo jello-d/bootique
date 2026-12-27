@@ -129,7 +129,12 @@ The installed Plymouth theme (bootique.plymouth, bootique.script, the PNGs).
 .TP
 .I /etc/default/grub.d/{bootique,splash}.cfg
 The GRUB_THEME + menu mode (GRUB_GFXMODE=1024x768,auto) and quiet-splash
-drop-ins.
+drop-ins. The splash drop-in appends each missing word of
+.B BS_CMDLINE
+(default
+.IR "quiet splash" )
+to GRUB_CMDLINE_LINUX_DEFAULT; it never replaces the value, so parameters
+from the base file and earlier drop-ins (kdump's crashkernel=) survive.
 .TP
 .I /etc/dracut.conf.d/90-bootique-kms.conf
 The early-KMS drop-in on a dracut box (the driver and its firmware). Removed

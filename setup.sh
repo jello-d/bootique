@@ -506,19 +506,46 @@ select_theme() {
   sudo "$UPDATE_ALTERNATIVES" --set "$BS_ALT_NAME" "$_alt_target"
   echo "$PKG: selected default.plymouth -> bootique"; NEED_INITRAMFS=1
 }
+# The splash cmdline drop-in APPENDS each word of BS_CMDLINE to
+# GRUB_CMDLINE_LINUX_DEFAULT, skipping a word already there. grub-mkconfig
+# sources grub.d/*.cfg in name order, and when this file ASSIGNED the value it
+# discarded whatever sorted before it: kdump-tools.cfg's crashkernel=, so kdump
+# was silently dead (measured on dragonfly, /proc/cmdline had none). The words
+# land in a file root sources, so anything but plain cmdline characters is
+# refused rather than quoted.
+_splash_dropin() {
+  case "$BS_CMDLINE" in
+    ''|*[!A-Za-z0-9._=,:/+\ -]*)
+      echo "$PKG: BS_CMDLINE '$BS_CMDLINE' is not plain cmdline words" >&2
+      return 1 ;;
+  esac
+  printf '%s\n' \
+    '# Enable the bootique plymouth splash. APPENDS to, never replaces,' \
+    '# GRUB_CMDLINE_LINUX_DEFAULT and skips a word already there, so the' \
+    "# base file's and other drop-ins' parameters survive. Remove +" \
+    '# update-grub to stop adding them. No GRUB_GFXMODE: the theme drop-in' \
+    '# sets the menu mode, and this one is sourced after it.' \
+    "for _bootique_w in $BS_CMDLINE; do"
+  cat <<'EOF'
+  case " ${GRUB_CMDLINE_LINUX_DEFAULT-} " in
+    *" $_bootique_w "*) ;;
+    *) GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT-} $_bootique_w"
+      ;;
+  esac
+done
+unset _bootique_w
+GRUB_GFXPAYLOAD_LINUX=keep
+EOF
+}
 place_dropin() {
   _tmp=$(mktemp)
-  printf '%s\n' \
-    '# Enable the bootique plymouth splash. Overrides the base' \
-    '# GRUB_CMDLINE_LINUX_DEFAULT; remove + update-grub to revert to a text' \
-    '# boot. No GRUB_GFXMODE here: the theme drop-in sets the menu mode.' \
-    "GRUB_CMDLINE_LINUX_DEFAULT=\"$BS_CMDLINE\"" \
-    'GRUB_GFXPAYLOAD_LINUX=keep' > "$_tmp"
+  _splash_dropin > "$_tmp" || { rm -f "$_tmp"; return 1; }
   if cmp -s "$_tmp" "$BS_DROPIN" 2>/dev/null; then
     echo "$PKG: splash cmdline drop-in current"
   else
     sudo install -D -m 0644 -o root -g root "$_tmp" "$BS_DROPIN"
-    echo "$PKG: wrote splash cmdline drop-in ($BS_CMDLINE)"; NEED_GRUB=1
+    echo "$PKG: wrote splash cmdline drop-in (appends $BS_CMDLINE)"
+    NEED_GRUB=1
   fi
   rm -f "$_tmp"
 }
@@ -768,9 +795,13 @@ $(_theme_files)
 EOF
   if _alt_is_bootique; then ok "default.plymouth -> bootique"
   else bad "default.plymouth not set to bootique (install)"; fi
-  if grep -qE 'GRUB_CMDLINE_LINUX_DEFAULT=.*splash' "$BS_DROPIN" 2>/dev/null
-  then ok "splash cmdline drop-in enables splash"
-  else bad "splash cmdline drop-in missing or not enabling splash (install)"; fi
+  _sd=$(mktemp)
+  if _splash_dropin > "$_sd"; then
+    _same "$_sd" "$BS_DROPIN" \
+      "splash cmdline drop-in current (appends $BS_CMDLINE)" \
+      "splash cmdline drop-in missing or stale (install)"
+  else bad "splash cmdline words refused (BS_CMDLINE)"; fi
+  rm -f "$_sd"
   if _uses_dracut; then
     if [ "$(_gpu_driver)" = xe ]; then
       if grep -qE 'force_drivers.*\bxe\b' "$BS_DRACUT_CONF" 2>/dev/null

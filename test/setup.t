@@ -155,7 +155,7 @@ run() {
     BS_OWNER="${OWNER:-$(id -un)}" \
     BS_USES_DRACUT="$USES_DRACUT" BS_GPU_DRIVER="$GPU" \
     BS_DRACUT_CONF="$DCONF" BS_FW_ROOT="$FWROOT" BS_HOOK_DST="$HOOK" \
-    BS_HEADS_CONF="$HCONF" \
+    BS_HEADS_CONF="$HCONF" BS_CMDLINE="${CMDLINE:-}" \
     sh "${SCRIPT:-$HERE/setup.sh}" "$@"
 }
 
@@ -192,8 +192,33 @@ cmp -s "$HERE/background.png" "$BTD/background.png" \
   || fail "plymouth background not placed"
 [ "$(cat "$ALT_STATE")" = "$BTD/bootique.plymouth" ] \
   || fail "default.plymouth alternative not set to bootique"
-grep -qE 'GRUB_CMDLINE_LINUX_DEFAULT=.*splash' "$BDROP" \
-  || fail "splash drop-in does not enable splash"
+# The splash drop-in APPENDS. Source it the way grub-mkconfig does, after a
+# base value and an earlier drop-in's crashkernel=, and read what is left.
+_cmdline() {
+  # shellcheck disable=SC1090 # the generated drop-in, sourced as grub does
+  ( GRUB_CMDLINE_LINUX_DEFAULT=$1; . "$BDROP"
+    printf '%s|%s|%s' "$GRUB_CMDLINE_LINUX_DEFAULT" \
+      "$GRUB_GFXPAYLOAD_LINUX" "${_bootique_w-unset}" )
+}
+_got=$(_cmdline 'quiet splash crashkernel=512M')
+[ "$_got" = 'quiet splash crashkernel=512M|keep|unset' ] \
+  || fail "splash drop-in did not keep an earlier crashkernel= exactly: $_got"
+_got=$(_cmdline 'crashkernel=512M quiet')
+[ "$_got" = 'crashkernel=512M quiet splash|keep|unset' ] \
+  || fail "splash drop-in did not append only the missing word: $_got"
+_got=$(_cmdline '')
+[ "$_got" = ' quiet splash|keep|unset' ] \
+  || fail "splash drop-in on an empty base: $_got"
+_got=$(_cmdline 'nosplash')
+[ "$_got" = 'nosplash quiet splash|keep|unset' ] \
+  || fail "splash drop-in matched a word by substring: $_got"
+grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$BDROP" \
+  && fail "splash drop-in ASSIGNS the cmdline, discarding earlier drop-ins"
+cp "$BDROP" "$T/splash.good"
+CMDLINE='quiet "splash' run install >/dev/null 2>&1 \
+  && fail "install accepted a quote in BS_CMDLINE (root sources the result)"
+cmp -s "$BDROP" "$T/splash.good" \
+  || fail "a refused BS_CMDLINE still rewrote the splash drop-in"
 grep -qE 'force_drivers.*\bxe\b' "$DCONF" || fail "dracut KMS conf not written"
 grep -q 'install_items' "$DCONF" || fail "dracut KMS conf missing firmware"
 [ -e "$HOOK" ] && fail "initramfs-tools hook must be absent on a dracut box"
@@ -259,6 +284,17 @@ run install >/dev/null 2>&1
 rm -f "$BDROP"
 run check >/dev/null 2>&1 && fail "check passed with the splash drop-in removed"
 run install >/dev/null 2>&1
+# The drop-in every box carried before it appended: it ASSIGNED the cmdline
+# and so discarded kdump's crashkernel=. It must read as drift, and install
+# must replace it.
+printf '%s\n' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"' \
+  'GRUB_GFXPAYLOAD_LINUX=keep' > "$BDROP"
+run check 2>&1 | grep -q 'splash cmdline drop-in missing or stale' \
+  || fail "check did not flag the old cmdline-replacing splash drop-in"
+rm -f "$GMARK"
+run install >/dev/null 2>&1 || fail "install over the old splash drop-in"
+cmp -s "$BDROP" "$T/splash.good" || fail "install left the old splash drop-in"
+[ -f "$GMARK" ] || fail "replacing the splash drop-in did not regenerate grub"
 
 # --- unlock mode: autodetect, both overrides, and mode drift -----------------
 # clevis on the box means something races the human for the same passphrase
