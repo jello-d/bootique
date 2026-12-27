@@ -1,0 +1,42 @@
+#!/bin/sh
+# test/stub-journalctl - a journalctl for the crash-watch tests, answering
+# from fixture files in $JOURNAL_FIX, so no test ever reads the host journal.
+#
+#   unreadable        present: the system journal is not readable (an
+#                     unprivileged user outside adm sees nothing)
+#   boots             `--list-boots` output
+#   exits             export-format unit-exit records (all of them; the
+#                     stub does not filter, the code under test must)
+#   record.<boot>     the coredump record text for that boot (`-o cat`)
+#   corefile.<boot>   holds the path of that boot's core in the store
+#
+# It answers only the query shapes crashwatch_lib makes, and FAILS LOUDLY
+# on any other, so a new query cannot silently read nothing.
+set -eu
+F=${JOURNAL_FIX:?JOURNAL_FIX unset}
+_mid='' _boot='' _out='' _boots='' _pid1=''
+for _a in "$@"; do
+  case $_a in
+    MESSAGE_ID=*) _mid=${_a#MESSAGE_ID=} ;;
+    _BOOT_ID=*) _boot=${_a#_BOOT_ID=} ;;
+    _PID=1) _pid1=1 ;;
+    --list-boots) _boots=1 ;;
+    --output-fields=COREDUMP_FILENAME) _out=corefile ;;
+  esac
+done
+[ -e "$F/unreadable" ] && exit 0
+if [ -n "$_pid1" ]; then echo 'Started systemd.'; exit 0; fi
+if [ -n "$_boots" ]; then cat "$F/boots" 2>/dev/null || :; exit 0; fi
+case $_mid in
+  98e322203f7a4ed290d09fe03c09fe15)
+    cat "$F/exits" 2>/dev/null || :; exit 0 ;;
+  fc2e22bc6ee647b6b90729ab34a250b1)
+    if [ "$_out" = corefile ]; then
+      [ -f "$F/corefile.$_boot" ] \
+        && printf 'COREDUMP_FILENAME=%s\n' "$(cat "$F/corefile.$_boot")"
+      exit 0
+    fi
+    cat "$F/record.$_boot" 2>/dev/null || :; exit 0 ;;
+esac
+echo "stub-journalctl: unexpected query: $*" >&2
+exit 99

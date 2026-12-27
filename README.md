@@ -30,6 +30,7 @@ the initramfs + `grub.cfg`.
     ./setup.sh install     # place both themes + early-KMS; regen initramfs+grub
     ./setup.sh uninstall   # remove the themes + drop-ins; back to a plain boot
     ./setup.sh check       # audit; [OK]/[FAIL] markers; non-zero on drift
+    ./setup.sh ack-crashes # acknowledge the plymouthd crashes check warned of
     ./setup.sh test        # the in-repo stub suite (no root, nothing touched)
 
 `install` is idempotent because every piece is cmp/size/stamp-gated, so a
@@ -121,6 +122,24 @@ sudo-free question ("does this box carry clevis?"), which is not the same as
 `check` compares the installed theme against what *this* box should have, so a
 box that gains or loses its auto-unlock reports drift instead of passing with
 stale copy.
+
+## Plymouth crashes
+
+A plymouthd crash is never silent and never nags. `check` gives each crash
+it has not seen acknowledged its own `[WARN]`, read from systemd's journal
+record of the unit's unclean exit (so it sees a crash whatever caught the
+core), with a stack signature marked NEW or KNOWN against the acknowledged
+ones and where the core is. `ack-crashes` records them, after which `check`
+only counts them; a later crash warns again. A crash is a `[WARN]`, not a
+`[FAIL]`: it is not drift, and `install` cannot repair it.
+
+The cores are kept, because systemd's own store ages them out after two
+weeks: `install` and `ack-crashes` both move any core still there into
+`/var/lib/bootique/crashes/<stamp>-<boot>/` with the stack text. They stay
+root-only (plymouthd is what reads a typed disk passphrase, so its memory
+may hold one) and only the newest three keep their core; the stack text is
+kept for all. `check` needs the system journal readable (the `adm` group)
+and says so when it is not.
 
 ## Not the unlock mechanism
 

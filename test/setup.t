@@ -18,7 +18,8 @@ set -eu
 harness_init setup
 
 mkdir -p "$T/sbin" "$T/boot/grub" "$T/etc/default/grub.d" "$T/etc/grub.d" \
-  "$T/plymouth-themes"
+  "$T/plymouth-themes" "$T/journal"
+echo '0 b0 now' > "$T/journal/boots"    # the crash watch's journal: no crash
 # scratch destinations
 GAD=$T/boot/grub/themes/bootique         # grub asset dir
 BTD=$T/plymouth-themes/bootique          # plymouth theme dir (parent exists)
@@ -156,6 +157,8 @@ run() {
     BS_USES_DRACUT="$USES_DRACUT" BS_GPU_DRIVER="$GPU" \
     BS_DRACUT_CONF="$DCONF" BS_FW_ROOT="$FWROOT" BS_HOOK_DST="$HOOK" \
     BS_HEADS_CONF="$HCONF" BS_CMDLINE="${CMDLINE:-}" \
+    JOURNALCTL="$HERE/test/stub-journalctl" JOURNAL_FIX="$T/journal" \
+    BS_CRASH_DIR="$T/crashes" \
     sh "${SCRIPT:-$HERE/setup.sh}" "$@"
 }
 
@@ -496,6 +499,7 @@ grep -q ':rgba$' "$GAD/.frame.spec" || fail "install did not re-stamp the frame"
 # silently, which is the whole reason that guard exists.
 mkdir -p "$T/repo/plymouth" "$T/repo/grub"
 cp "$HERE/setup.sh" "$T/repo/"; cp "$HERE/background.png" "$T/repo/"
+cp -R "$HERE/lib" "$T/repo/"
 cp -R "$HERE"/plymouth/* "$T/repo/plymouth/"; cp "$HERE"/grub/* "$T/repo/grub/"
 sed -i 's/^unlock_mode = "remote";/unlock_mode =\n  "remote";/' \
   "$T/repo/plymouth/bootique.script"
@@ -574,6 +578,7 @@ run install >/dev/null 2>&1 || fail "install broken after the double uninstall"
 # script is never edited to test it.
 mkdir -p "$T/leakrepo/plymouth" "$T/leakrepo/grub"
 cp "$HERE/background.png" "$T/leakrepo/"
+cp -R "$HERE/lib" "$T/leakrepo/"
 cp -R "$HERE"/plymouth/* "$T/leakrepo/plymouth/"
 cp "$HERE"/grub/* "$T/leakrepo/grub/"
 # Planted AFTER the trap is armed, since the point is to prove the trap
@@ -680,5 +685,29 @@ run uninstall >/dev/null 2>&1 || fail "uninstall failed"
 [ -d "$(dirname "$QWDROP")" ] \
   && fail "uninstall left an empty plymouth-quit-wait.service.d behind"
 run install >/dev/null 2>&1 || fail "install broken after the drop-in probes"
+
+# --- the crash watch is wired in: a crash WARNs, never FAILs, ack clears it -
+printf '%s\n' __REALTIME_TIMESTAMP=1790000000000000 _BOOT_ID=b0 \
+  EXIT_CODE=dumped EXIT_STATUS=11 UNIT=plymouth-start.service \
+  > "$T/journal/exits"
+mkdir -p "$T/coredump"; echo core > "$T/coredump/core.b0.zst"
+echo "$T/coredump/core.b0.zst" > "$T/journal/corefile.b0"
+run install >/dev/null 2>&1 || fail "install with a crash in the journal"
+[ -f "$T/crashes/1790000000000000-b0/core.b0.zst" ] \
+  || fail "install did not preserve the crash's core"
+run check > "$T/o" 2>&1 \
+  || fail "a plymouthd crash made check fail: $(cat "$T/o")"
+grep -q '\[WARN\] plymouthd CRASHED' "$T/o" || fail "check silent on a crash"
+run ack-crashes > "$T/o" 2>&1 || fail "ack-crashes failed: $(cat "$T/o")"
+run check > "$T/o" 2>&1 || fail "check after ack: $(cat "$T/o")"
+grep -q 'WARN.*CRASHED\|ack-crashes' "$T/o" \
+  && fail "check still warns of the crash after ack: $(cat "$T/o")"
+grep -q 'OK.*plymouthd crashes: 1 in 1 retained boots, all acknowledged' \
+  "$T/o" || fail "check does not count the acknowledged crash: $(cat "$T/o")"
+run uninstall > "$T/o" 2>&1 || fail "uninstall with a crash archive"
+grep -q 'kept the plymouthd crash archive' "$T/o" \
+  || fail "uninstall did not say it kept the crash archive"
+[ -s "$T/crashes/acked" ] || fail "uninstall took the crash archive"
+run install >/dev/null 2>&1 || fail "install after the crash-watch probes"
 
 pass "install + idempotent + check + KMS shapes + revert + uninstall"

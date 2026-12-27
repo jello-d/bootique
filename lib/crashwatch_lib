@@ -1,0 +1,212 @@
+# lib/crashwatch_lib - sourced by setup.sh. Makes a plymouthd crash LOUD once
+# and then QUIET once a human has acknowledged it, and keeps its core.
+#
+# WHY. plymouthd has crashed at quit on 5 of 58 retained boots on one box, and
+# about half of those cost the login screen. Each was noticed by accident. The
+# one core ever captured was then lost too: systemd's tmpfiles rule ages
+# /var/lib/systemd/coredump out after two weeks, before anyone read it.
+#
+# DETECTION reads systemd's own per-unit record (MESSAGE_ID 98e32220...),
+# which is written ONLY for an unclean exit: a plymouthd that quits normally
+# leaves nothing. It sees every crash whatever caught the core (apport refuses
+# plymouthd outright, since it outlives the initramfs it was exec'd from).
+# A crash is keyed by the record's realtime stamp plus its boot.
+#
+#   check        [WARN] per unacknowledged crash, never [FAIL]: a crash is
+#                not drift, and apply cannot repair it. Says whether its
+#                stack signature is already known, and where the core is.
+#   install      preserves every core still in the coredump store (moved
+#                into BS_CRASH_DIR) so the two-week expiry never wins.
+#   ack-crashes  preserves, then records each crash as acknowledged.
+#
+# CORES STAY ROOT-ONLY (0700 dirs, 0600 files) and only the newest
+# BS_CRASH_KEEP keep their core: plymouthd is what reads a typed LUKS
+# passphrase, so its memory may hold one. The stack text is kept for all.
+
+JOURNALCTL=${JOURNALCTL:-journalctl}
+BS_CRASH_DIR=${BS_CRASH_DIR:-/var/lib/bootique/crashes}
+BS_CRASH_KEEP=${BS_CRASH_KEEP:-3}
+_CW_EXIT_ID=98e322203f7a4ed290d09fe03c09fe15      # unit process exited
+_CW_CORE_ID=fc2e22bc6ee647b6b90729ab34a250b1      # systemd-coredump record
+# Every unit whose main process is a plymouthd.
+_CW_UNITS='plymouth-start plymouth-poweroff plymouth-reboot plymouth-halt
+plymouth-kexec'
+
+# A user outside adm/systemd-journal sees only their own journal, where every
+# query answers EMPTY: indistinguishable from "no crash" unless asked.
+_cw_readable() {
+  command -v "$JOURNALCTL" >/dev/null 2>&1 || return 1
+  "$JOURNALCTL" -q --no-pager -n 1 -o cat _PID=1 2>/dev/null | grep -q .
+}
+
+# One line per crash, oldest first: <realtime-usec> <boot-id> <unit> <status>.
+# `dumped` is always a crash; `killed` is, unless by a signal that means
+# someone stopped it (HUP INT KILL PIPE TERM).
+_cw_list() {
+  set -- "MESSAGE_ID=$_CW_EXIT_ID"
+  for _u in $_CW_UNITS; do set -- "$@" "UNIT=$_u.service"; done
+  "$JOURNALCTL" -q --no-pager -o export \
+    --output-fields=_BOOT_ID,UNIT,EXIT_CODE,EXIT_STATUS "$@" | awk '
+    function emit() {
+      c = f["EXIT_CODE"]; s = f["EXIT_STATUS"]
+      if (f["UNIT"] != "" && (c == "dumped" ||
+          (c == "killed" && s !~ /^(1|2|9|13|15)$/)))
+        print f["__REALTIME_TIMESTAMP"],
+          f["_BOOT_ID"], f["UNIT"], s
+      split("", f)
+    }
+    /^$/ { emit(); next }
+    { i = index($0, "="); f[substr($0, 1, i - 1)] = substr($0, i + 1) }
+    END { emit() }'
+}
+
+# The coredump record's text (stack + modules) for a boot, if one exists.
+_cw_record() {
+  "$JOURNALCTL" -q --no-pager -o cat "MESSAGE_ID=$_CW_CORE_ID" \
+    COREDUMP_COMM=plymouthd "_BOOT_ID=$1" 2>/dev/null || :
+}
+
+# A stack SIGNATURE: the crashing thread's first six frames by function name
+# (the module where unsymbolised), no addresses, so it survives ASLR and
+# names the same bug across boots. "none" without a coredump record.
+_cw_sig() {
+  _frames=$(_cw_record "$1" | awk '
+    /^Stack trace of thread/ { n++; next }
+    n == 1 && /^#[0-9]/ && k < 6 {
+      fn = $3; if (fn == "n/a") { fn = $4; sub(/^\(/, "", fn) }
+      printf "%s ", fn; k++ }')
+  [ -n "$_frames" ] || { echo none; return 0; }
+  printf '%s' "$_frames" | cksum | awk '{ printf "%08x\n", $1 }'
+}
+
+# The core file systemd-coredump wrote for that boot, if it still exists.
+_cw_corefile() {
+  "$JOURNALCTL" -q --no-pager -o export --output-fields=COREDUMP_FILENAME \
+    "MESSAGE_ID=$_CW_CORE_ID" COREDUMP_COMM=plymouthd "_BOOT_ID=$1" \
+    2>/dev/null | sed -n 's/^COREDUMP_FILENAME=//p' | head -n 1
+}
+
+_cw_acked() { grep -q "^$1 " "$BS_CRASH_DIR/acked" 2>/dev/null; }
+_cw_when() {
+  date -d "@$(( $1 / 1000000 ))" '+%F %H:%M' 2>/dev/null || echo "$1"
+}
+_cw_dir() { echo "$BS_CRASH_DIR/$1-$(printf '%.8s' "$2")"; }
+
+# Where a crash's core is, in words, as the unprivileged check can see it.
+_cw_where() {
+  if [ -d "$(_cw_dir "$1" "$2")" ]; then
+    echo "preserved in $(_cw_dir "$1" "$2")"; return 0; fi
+  _c=$(_cw_corefile "$2")
+  if [ -n "$_c" ] && [ -e "$_c" ]; then
+    echo "in the coredump store, which ages it out after 2 weeks"
+  else echo "none captured"; fi
+}
+
+# What is known about a stack signature, against the acknowledged ones.
+_cw_known() {
+  [ "$1" = none ] && { echo "no stack (no coredump record)"; return 0; }
+  _k=$(awk -v s="$1" '$4 == s' "$BS_CRASH_DIR/acked" 2>/dev/null | wc -l)
+  if [ "$_k" -gt 0 ]; then echo "stack $1, KNOWN ($_k acknowledged)"
+  else echo "stack $1, NEW"; fi
+}
+
+# check's half. Every unacknowledged crash is its own [WARN]; acknowledged
+# ones are only counted, so a known crash costs one [OK] line and no noise.
+crash_check() {
+  if ! command -v "$JOURNALCTL" >/dev/null 2>&1; then
+    ok "journalctl absent; plymouthd crash watch skipped"; return 0; fi
+  if ! _cw_readable; then
+    warn "system journal unreadable (join adm): plymouthd crash watch NOT run"
+    return 0
+  fi
+  _boots=$("$JOURNALCTL" -q --no-pager --list-boots 2>/dev/null | wc -l)
+  _list=$(_cw_list)
+  _seen=0 _open=0
+  while read -r _ts _boot _unit _st; do
+    [ -n "$_ts" ] || continue
+    _seen=$((_seen + 1))
+    _cw_acked "$_ts" && continue
+    _open=$((_open + 1))
+    _m="plymouthd CRASHED $(_cw_when "$_ts") ($_unit, signal $_st);"
+    _m="$_m $(_cw_known "$(_cw_sig "$_boot")");"
+    warn "$_m core $(_cw_where "$_ts" "$_boot")"
+  done <<EOF
+$_list
+EOF
+  if [ "$_open" -gt 0 ]; then
+    _m="read, then acknowledge: $_root/setup.sh ack-crashes"
+    warn "$_m (keeps the cores in $BS_CRASH_DIR)"
+  elif [ "$_seen" -gt 0 ]; then
+    _m="plymouthd crashes: $_seen in $_boots retained boots,"
+    ok "$_m all acknowledged"
+  else ok "no plymouthd crash in $_boots retained boots"; fi
+}
+
+# _cw_preserve <ts> <boot>: give the crash its archive dir, with the stack
+# text, and MOVE its core in if the coredump store still has it. Idempotent.
+_cw_preserve() {
+  _d=$(_cw_dir "$1" "$2")
+  [ -d "$_d" ] || sudo install -d -m 0700 "$_d"
+  if ! sudo test -e "$_d/info.txt"; then
+    _i=$(mktemp)
+    { echo "plymouthd crash, boot $2, $(_cw_when "$1")"
+      _cw_record "$2"; } > "$_i"
+    sudo install -m 0600 "$_i" "$_d/info.txt"; rm -f "$_i"
+  fi
+  _c=$(_cw_corefile "$2")
+  if [ -n "$_c" ] && sudo test -e "$_c"; then
+    sudo mv "$_c" "$_d/" && sudo chmod 0600 "$_d/${_c##*/}"
+    echo "$PKG: preserved the plymouthd core of $(_cw_when "$1") in $_d"
+  fi
+}
+
+# Only the newest BS_CRASH_KEEP archived crashes keep their core. The names
+# lead with a fixed-width microsecond stamp, so a text sort is a time sort.
+_cw_prune() {
+  sudo test -d "$BS_CRASH_DIR" || return 0
+  _n=0
+  for _d in $(sudo find "$BS_CRASH_DIR" -mindepth 1 -maxdepth 1 -type d \
+                -name '[0-9]*-*' | sort -r); do
+    _n=$((_n + 1))
+    [ "$_n" -le "$BS_CRASH_KEEP" ] && continue
+    for _c in $(sudo find "$_d" -maxdepth 1 -type f -name 'core.*'); do
+      sudo rm -f -- "$_c"
+      echo "$PKG: dropped an older plymouthd core ($_c; its stack is kept)"
+    done
+  done
+}
+
+# install's half: save every core before the coredump store ages it out.
+crash_preserve() {
+  _cw_readable || return 0
+  _list=$(_cw_list)
+  [ -n "$_list" ] || return 0
+  sudo install -d -m 0755 "$BS_CRASH_DIR"
+  while read -r _ts _boot _unit _st; do
+    _cw_preserve "$_ts" "$_boot"
+  done <<EOF
+$_list
+EOF
+  _cw_prune
+}
+
+# ack-crashes: preserve, then record every unacknowledged crash.
+crash_ack() {
+  _cw_readable || { echo "$PKG: cannot read the system journal; nothing" \
+    "acknowledged" >&2; return 1; }
+  crash_preserve
+  _new=$(mktemp)
+  _cw_list | while read -r _ts _boot _unit _st; do
+    _cw_acked "$_ts" && continue
+    echo "$_ts $_boot $_unit $(_cw_sig "$_boot")" >> "$_new"
+    echo "$PKG: acknowledged the plymouthd crash of $(_cw_when "$_ts")" \
+      "($_unit, signal $_st)"
+  done
+  if [ -s "$_new" ]; then
+    _all=$(mktemp)
+    cat "$BS_CRASH_DIR/acked" "$_new" > "$_all" 2>/dev/null || :
+    sudo install -D -m 0644 "$_all" "$BS_CRASH_DIR/acked"; rm -f "$_all"
+    echo "$PKG: $(wc -l < "$_new") crash(es) acknowledged"
+  else echo "$PKG: no unacknowledged plymouthd crash"; fi
+  rm -f "$_new"
+}

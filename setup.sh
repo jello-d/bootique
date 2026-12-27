@@ -9,6 +9,7 @@
 #   ./setup.sh install    place both themes + early-KMS; regen initramfs + grub
 #   ./setup.sh uninstall  remove the themes + drop-ins; regen back to plain boot
 #   ./setup.sh check      audit; [OK]/[FAIL]/[WARN] markers; non-zero on drift
+#   ./setup.sh ack-crashes  acknowledge plymouthd crashes check warned about
 #   ./setup.sh test       run the in-repo suite (test/run)
 #   ./setup.sh version    the packaged version
 #
@@ -38,6 +39,10 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   _G=$(printf '\033[32m'); _R=$(printf '\033[31m')
   _Y=$(printf '\033[33m'); _O=$(printf '\033[0m')
 else _G=; _R=; _Y=; _O=; fi
+
+# plymouthd crash watch: check, install and ack-crashes (see the lib).
+# shellcheck source=lib/crashwatch_lib
+. "$_root/lib/crashwatch_lib"
 ok()   { printf '  %s[OK]%s   %s\n' "$_G" "$_O" "$1"; }
 bad()  { printf '  %s[FAIL]%s %s\n' "$_R" "$_O" "$1"; RC=1; }
 warn() { printf '  %s[WARN]%s %s\n' "$_Y" "$_O" "$1"; }
@@ -992,6 +997,7 @@ do_install() {
                       return 0; }
   _reload_systemd
   regen
+  if _has_plymouth; then crash_preserve; fi
   # A rebuild that lost another owner's payload exits NON-ZERO: the cosmetics
   # installed fine, but the box's boot may no longer be able to unlock itself,
   # and that must not read as success to a human or to a provisioning layer.
@@ -1022,6 +1028,8 @@ do_uninstall() {
   NEED_GRUB=1 NEED_INITRAMFS=1
   _reload_systemd
   regen
+  [ -d "$BS_CRASH_DIR" ] && echo "$PKG: kept the plymouthd crash archive" \
+    "$BS_CRASH_DIR (evidence, not theme; remove it by hand)"
   echo "$PKG: uninstalled (reverts to a plain boot on the next rebuild)."
 }
 
@@ -1034,16 +1042,18 @@ do_check() {
   else ok "grub-mkconfig absent; boot-menu styling not applicable"; fi
   _STAGE='plymouth assertions'
   if _has_plymouth; then plymouth_check; _any=1
+    _STAGE='plymouthd crash watch'; crash_check
   else ok "plymouth absent; boot splash not applicable"; fi
   _STAGE='check tail'
   [ -n "$_any" ] || ok "neither grub nor plymouth present"
 }
 
-_U="usage: setup.sh [install|uninstall|check|test|version]"
+_U="usage: setup.sh [install|uninstall|check|ack-crashes|test|version]"
 case "${1:-install}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   check)     do_check; _reported=1; exit "$RC" ;;
+  ack-crashes) crash_ack ;;
   test)      exec sh "$_root/test/run" ;;
   version)   echo "$PKG $VERSION" ;;
   -h|--help|help) echo "$_U" ;;

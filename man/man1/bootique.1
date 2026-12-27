@@ -3,7 +3,7 @@
 bootique \- boot-cosmetics suite: a GRUB menu theme + a Plymouth boot splash
 .SH SYNOPSIS
 .B ./setup.sh
-.RB [ install | uninstall | check | test | version ]
+.RB [ install | uninstall | check | ack-crashes | test | version ]
 .SH DESCRIPTION
 bootique is a boot-cosmetics suite: a GRUB menu theme and a Plymouth boot splash
 that share one photo and one palette, so a machine looks like itself from
@@ -41,7 +41,16 @@ preference, and leaves it alone.
 .TP
 .B check
 Audit every managed piece; emit [OK]/[FAIL]/[WARN] markers and a non-zero exit
-on drift.
+on drift. Each plymouthd crash not yet acknowledged is a [WARN] (never a
+[FAIL]: a crash is not drift) naming its stack signature, NEW or KNOWN, and
+where its core is.
+.TP
+.B ack-crashes
+Preserve the cores of the crashes
+.B check
+warned about and record them as acknowledged, so
+.B check
+only counts them from then on. A later crash warns again.
 .TP
 .B test
 Run the in-repo suite: the stub-driven install/check tests, a shellcheck gate
@@ -157,6 +166,19 @@ or
 .BR remote .
 Written by an operator or a provisioning layer; bootique reads it and never
 creates or removes it.
+.TP
+.I /var/lib/bootique/crashes/
+The plymouthd crash archive: one root-only directory per crash with its stack
+text, and its core for the newest three
+.RB ( BS_CRASH_KEEP ).
+.I acked
+lists the acknowledged crashes.
+.B install
+and
+.B ack-crashes
+move cores here before systemd-coredump's two-week expiry;
+.B uninstall
+leaves it.
 .SH SEE ALSO
 .BR plymouth (8),
 .BR grub-mkconfig (8),
