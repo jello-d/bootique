@@ -7,6 +7,9 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck disable=SC1007  # same `CDPATH= cd` idiom as above.
 REPO=$(CDPATH= cd -- "$HERE/.." && pwd)
+# Tests run in the jail (test/jail, vendored; walls in test/jail.conf),
+# never loose on the host.
+[ -n "${TEST_JAILED:-}" ] || exec "$HERE/jail" sh "$HERE/run" "$@"
 _fail=0
 for _t in "$HERE"/*.t; do
   [ -e "$_t" ] || continue

@@ -2,6 +2,9 @@
 # Sourced by each *.t: sets HERE (repo root), a scratch $T (auto-removed),
 # and pass/fail.
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# A *.t run on its own enters the jail too (test/run already has).
+[ -n "${TEST_JAILED:-}" ] ||
+  exec "$HERE/test/jail" sh "$HERE/test/${0##*/}" "$@"
 T=$(mktemp -d)
 _tname=test
 _verdict=
