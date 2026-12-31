@@ -919,6 +919,23 @@ plymouth_install() {
   place_desk
 }
 
+# _kms_check: whichever early-KMS mechanism this box's generator uses.
+_kms_check() {
+  if _uses_dracut; then
+    if [ "$(_gpu_driver)" = xe ]; then
+      if grep -qE 'force_drivers.*\bxe\b' "$BS_DRACUT_CONF" 2>/dev/null
+      then ok "dracut early-KMS conf forces xe"
+      else bad "dracut early-KMS conf missing or not forcing xe (install)"; fi
+      if [ -e "$BS_HOOK_DST" ]; then
+        bad "stale initramfs-tools hook on a dracut box (install)"; fi
+    else ok "early-KMS not applicable (GPU is not xe)"; fi
+  else
+    _same "$_hook_src" "$BS_HOOK_DST" "early-KMS initramfs hook current" \
+      "early-KMS initramfs hook missing or stale (install)"
+  fi
+  return 0
+}
+
 plymouth_check() {
   _load_mode
   ok "unlock prompt mode: $_MODE ($_MODE_WHY)"
@@ -944,18 +961,7 @@ EOF
       "splash cmdline drop-in missing or stale (install)"
   else bad "splash cmdline words refused (BS_CMDLINE)"; fi
   rm -f "$_sd"
-  if _uses_dracut; then
-    if [ "$(_gpu_driver)" = xe ]; then
-      if grep -qE 'force_drivers.*\bxe\b' "$BS_DRACUT_CONF" 2>/dev/null
-      then ok "dracut early-KMS conf forces xe"
-      else bad "dracut early-KMS conf missing or not forcing xe (install)"; fi
-      if [ -e "$BS_HOOK_DST" ]; then
-        bad "stale initramfs-tools hook on a dracut box (install)"; fi
-    else ok "early-KMS not applicable (GPU is not xe)"; fi
-  else
-    _same "$_hook_src" "$BS_HOOK_DST" "early-KMS initramfs hook current" \
-      "early-KMS initramfs hook missing or stale (install)"
-  fi
+  _kms_check
   # Everything root reads: the theme plymouthd interprets as root, the splash
   # cmdline drop-in grub-mkconfig sources, and whichever early-KMS mechanism
   # this box uses (the dracut conf is SOURCED as shell; the hook is EXECUTED).
