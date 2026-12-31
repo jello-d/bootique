@@ -264,4 +264,4 @@ grep -q "has no '# @bootique-desk' line: mirrored" "$F/err" \
   || fail "no marker, not said: $(cat "$F/err")"
 pass "--script: the desk written after the marker, or the theme as is"
 
-echo "  ok   desk: all cases"
+pass "desk: all cases"

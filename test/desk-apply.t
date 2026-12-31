@@ -145,4 +145,4 @@ _o=$(THEMEDIR=$F/themelink run); nomount
 said "$_o" "bootique-desk: already in place"
 pass "a second run sees its copy in place"
 
-echo "  ok   desk-apply: all cases"
+pass "desk-apply: all cases"

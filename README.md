@@ -192,6 +192,12 @@ say so), bare names for what is executed, the `*_lib` marker for what is
 sourced, the exec bit agreeing with the shebang, no em-dashes, and every shell
 file parsing under its own interpreter.
 
+The runner (`test/run`) and its sandbox (`test/jail`) are vendored from
+agent-tools; bootique's part is data (`test/run.conf`, `test/jail.conf`).
+Every test runs in a bubblewrap jail with an empty home, no network and
+bootique's installed copies masked, and passes only when it exits 0 AND its
+last verdict line reads `ok` or `skip`: a test that dies silently fails.
+
 A tracked pre-commit hook RUNS that same test rather than reimplementing any of
 it, and over the whole tree rather than your staged diff, so a violation
 anywhere blocks the commit. Enable it once per clone:

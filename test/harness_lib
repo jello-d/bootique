@@ -1,6 +1,7 @@
 # test/harness_lib - minimal harness for the bootique in-repo tests.
 # Sourced by each *.t: sets HERE (repo root), a scratch $T (auto-removed),
-# and pass/fail.
+# and pass/fail/skip. Verdicts start the line (`ok`, `skip`, `FAIL`): the
+# runner (test/run, vendored) reads the LAST one, anchored.
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # A *.t run on its own enters the jail too (test/run already has).
 [ -n "${TEST_JAILED:-}" ] ||
@@ -9,8 +10,9 @@ T=$(mktemp -d)
 _tname=test
 _verdict=
 harness_init() { _tname=$1; }
-fail() { _verdict=fail; printf '  FAIL %s: %s\n' "$_tname" "$1" >&2; exit 1; }
-pass() { _verdict=pass; printf '  ok   %s\n' "${1:-$_tname}"; }
+fail() { _verdict=fail; printf 'FAIL %s: %s\n' "$_tname" "$1" >&2; exit 1; }
+pass() { _verdict=pass; printf 'ok   %s\n' "${1:-$_tname}"; }
+skip() { _verdict=pass; printf 'skip %s: %s\n' "$_tname" "$1"; exit 0; }
 
 # A test that ENDS WITHOUT A VERDICT is a failure, and must say so. Under
 # `set -eu` any unguarded command that returns non-zero kills the script where
@@ -25,7 +27,7 @@ _on_exit() {
   [ "$_verdict" = pass ] && [ "$_st" = 0 ] && exit 0
   if [ "$_verdict" = pass ]; then _why='died after its own pass'
   else _why='reached neither pass nor fail'; fi
-  printf '  FAIL %s: ABORTED at exit %s (%s)\n' "$_tname" "$_st" "$_why" >&2
+  printf 'FAIL %s: ABORTED at exit %s (%s)\n' "$_tname" "$_st" "$_why" >&2
   [ "$_st" = 0 ] && exit 1
   exit "$_st"
 }
