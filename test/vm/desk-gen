@@ -31,7 +31,11 @@ for c in /sys/class/drm/card*-Virtual-*; do
   n=${c##*/}; n=${n#*-}
   m=$(head -n 1 "$c/modes"); w=${m%%x*}; h=${m#*x}
   s=$(sha256sum < "$c/edid" | cut -c1-16)
-  [ "$VARIANT" = mirror ] && s=0000000000000000
+  # A stranger per connector: distinct, so the desk is VALID and simply
+  # holds none of these monitors (one shared fake hash is refused as a
+  # duplicate line, a different path to the same mirrored frame).
+  [ "$VARIANT" != mirror ] ||
+    s=$(printf 'stranger %s' "$n" | sha256sum | cut -c1-16)
   case $n in
     Virtual-1) col=red
       if [ "$VARIANT" = skew ]; then echo "$s 0 0 0 $h $w primary"
