@@ -74,7 +74,7 @@ _scan() {
     if [ "$(head -c 1 "$_c/edid" 2>/dev/null | wc -c)" = 0 ]; then
       _why="$_name has no EDID, so it cannot be identified"; return 1
     fi
-    _h=$(sha256sum < "$_c/edid" 2>/dev/null | cut -c1-16)
+    _h=$(sha256sum 2>/dev/null < "$_c/edid" | cut -c1-16)
     case $_h in ????????????????) ;; *)
       _why="could not hash $_name's EDID"; return 1 ;; esac
     case "$NL$CONN" in *" $_h$NL"*)
