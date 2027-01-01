@@ -3,7 +3,7 @@
 bootique \- boot-cosmetics suite: a GRUB menu theme + a Plymouth boot splash
 .SH SYNOPSIS
 .B ./setup.sh
-.RB [ install | uninstall | check | ack-crashes | test | version ]
+.RB [ install | uninstall | check | ack-crashes | test | deps | version ]
 .SH DESCRIPTION
 bootique is a boot-cosmetics suite: a GRUB menu theme and a Plymouth boot splash
 that share one photo and one palette, so a machine looks like itself from
@@ -57,6 +57,15 @@ only counts them from then on. A later crash warns again.
 Run the in-repo suite: the stub-driven install/check tests, a shellcheck gate
 over every shell file, and the house-convention assertions. No root; nothing on
 the box is touched.
+.TP
+.B deps
+Print the system dependencies from
+.IR share/deps ,
+one per line as
+.IR "scope kind arg package" .
+It takes no option. A provisioner installs from it;
+.B check
+fails on a missing runtime one and warns on a missing test one.
 .TP
 .B version
 Print the package name and version.

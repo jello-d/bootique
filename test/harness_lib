@@ -13,6 +13,18 @@ harness_init() { _tname=$1; }
 fail() { _verdict=fail; printf 'FAIL %s: %s\n' "$_tname" "$1" >&2; exit 1; }
 pass() { _verdict=pass; printf 'ok   %s\n' "${1:-$_tname}"; }
 skip() { _verdict=pass; printf 'skip %s: %s\n' "$_tname" "$1"; exit 0; }
+# need_dep <kind> <arg>: returns when share/deps' dep is present; otherwise
+# SKIPS the test, naming the package FROM THE LIST (never a second copy of
+# the names). A dep the list does not declare is a test bug: fail.
+need_dep() {
+  # shellcheck source=lib/deps_lib
+  . "$HERE/lib/deps_lib"
+  deps_probe "$1" "$2" && return 0
+  _nd_p=$(deps_lines < "${BS_DEPS_LIST:-$HERE/share/deps}" |
+    awk -v k="$1" -v a="$2" '$2 == k && $3 == a { print $4; exit }')
+  [ -n "$_nd_p" ] || fail "need_dep $1 $2: share/deps does not declare it"
+  skip "needs $1 $2 (install $_nd_p)"
+}
 
 # A test that ENDS WITHOUT A VERDICT is a failure, and must say so. Under
 # `set -eu` any unguarded command that returns non-zero kills the script where

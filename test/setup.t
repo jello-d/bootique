@@ -75,6 +75,8 @@ EOF
 mkdir -p "$T/boot"
 : > "$T/boot/vmlinuz-6.8.0-31-generic"
 : > "$T/boot/initrd.img-6.8.0-31-generic"
+# The deps list check probes: one dep every box has (deps.t covers the rest).
+printf 'runtime cmd sh dash\n' > "$T/deps"
 MANIFEST=$T/manifest; REBUILT=$T/manifest.next
 # bin/link is rendered as a SYMLINK by the lsinitrd stub, so that dropping it
 # proves the ls -l parser reports the link name and not its target.
@@ -170,7 +172,7 @@ run() {
     BS_CRASH_DIR="$T/crashes" BS_DESKS="$T/desks" BS_LID="$T/lid" \
     BS_DRM_ORDER="$T/sbin/drm-order" BS_LIBEXEC_DIR="$T/libexec-bq" \
     BS_DESK_UNIT="$T/etc/systemd/system/bootique-desk.service" \
-    BS_DESK_CACHE="$T/cache-desk" \
+    BS_DESK_CACHE="$T/cache-desk" BS_DEPS_LIST="$T/deps" \
     sh "${SCRIPT:-$HERE/setup.sh}" "$@"
 }
 

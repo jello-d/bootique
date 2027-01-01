@@ -19,8 +19,7 @@
 . "$(dirname "$0")/harness_lib"
 harness_init shellcheck
 
-command -v shellcheck >/dev/null 2>&1 ||
-  skip "shellcheck not installed (lint NOT run)"
+need_dep cmd shellcheck
 cd "$HERE" || fail "cannot cd to $HERE"
 set --
 for _f in $(git ls-files); do

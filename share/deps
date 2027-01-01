@@ -1,0 +1,28 @@
+# share/deps - bootique's system deps, its ONLY list. `./setup.sh deps`
+# prints it, `./setup.sh check` probes it, and the tests read it (harness
+# `need_dep`), never a copy of the names. Grammar and rules: shared-notes
+# _install-placement.md, "setup.sh deps".
+#
+#   <scope> <kind> <arg> <pkg>      pkg `-`: no apt package provides it
+#
+# NOT HERE: plymouth-label (the splash's Label text). It ships only a plugin
+# under a multiarch path (.../<triplet>/plymouth/label-pango.so), and the
+# vocabulary has no kind for one, so the integrator keeps its apt line.
+
+# --- runtime ---------------------------------------------------------------
+# the splash itself: plymouthd, its script plugin, the `plymouth` client
+runtime cmd plymouth    plymouth
+# install renders the grub slices; the desk unit turns slices at shutdown
+runtime cmd convert     imagemagick
+# the crash watch reads each plymouthd crash's stack and archives its core
+runtime cmd coredumpctl systemd-coredump
+# libexec/bootique-drm-order (the desk unit's head order) is python3
+runtime cmd python3     python3
+
+# --- test ------------------------------------------------------------------
+# test/jail: every test runs in a bubblewrap sandbox
+test cmd bwrap      bubblewrap
+# shellcheck.t and conventions.t derive their corpus from git ls-files
+test cmd git        git
+# shellcheck.t lints every tracked shell file
+test cmd shellcheck shellcheck

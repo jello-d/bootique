@@ -11,6 +11,7 @@
 #   ./setup.sh check      audit; [OK]/[FAIL]/[WARN]/[FAULT]; non-zero on drift
 #   ./setup.sh ack-crashes  acknowledge plymouthd crashes check warned about
 #   ./setup.sh test       run the in-repo suite (test/run)
+#   ./setup.sh deps       the system deps (share/deps), one per line
 #   ./setup.sh version    the packaged version
 #
 # POSIX sh. sudo for privileged steps. Each piece is cmp/size/stamp-gated, so a
@@ -18,8 +19,8 @@
 # Every system path is overridable (the in-repo test drives it against a scratch
 # tree with a stubbed sudo). The one per-box BEHAVIOUR knob is the unlock
 # prompt's mode (BS_UNLOCK_MODE / /etc/bootique/unlock-mode, autodetected by
-# default; see _load_mode). Deps: ImageMagick `convert` (grub theme),
-# plymouth; each missing piece degrades with a note. NOT fused with the
+# default; see _load_mode). Deps: share/deps, the only list (check probes
+# it; the integrator installs it). NOT fused with the
 # remote-unlock mechanism (a separate, boot-critical owner); its dracut
 # drop-ins just compose with this one's via update-initramfs.
 set -eu
@@ -43,6 +44,10 @@ else _G=; _R=; _Y=; _O=; fi
 # plymouthd crash watch: check, install and ack-crashes (see the lib).
 # shellcheck source=lib/crashwatch_lib
 . "$_root/lib/crashwatch_lib"
+# shellcheck source=lib/deps_lib
+. "$_root/lib/deps_lib"
+# BS_DEPS_LIST is a TEST seam: deps.t feeds a list it can fail.
+BS_DEPS_LIST=${BS_DEPS_LIST:-$_root/share/deps}
 ok()   { printf '  %s[OK]%s   %s\n' "$_G" "$_O" "$1"; }
 bad()  { printf '  %s[FAIL]%s %s\n' "$_R" "$_O" "$1"; RC=1; }
 warn() { printf '  %s[WARN]%s %s\n' "$_Y" "$_O" "$1"; }
@@ -1178,9 +1183,40 @@ do_uninstall() {
   echo "$PKG: uninstalled (reverts to a plain boot on the next rebuild)."
 }
 
+# deps_check: share/deps probed (shared-notes _install-placement.md,
+# "setup.sh deps"). A missing runtime dep FAILs naming its package, a
+# missing test dep WARNs, optional ones are counted, never probed. Reports,
+# never installs: the integrator does that.
+deps_check() {
+  if ! _dc_l=$(deps_lines < "$BS_DEPS_LIST"); then
+    bad "share/deps is malformed (above): no dep probed"; return 0
+  fi
+  _dc_ok=0; _dc_opt=0; _dc_bad=0
+  while read -r _dc_st _dc_s _dc_k _dc_a _dc_p; do
+    _dc_t="its tool is missing (install $(deps_tool_pkg "$_dc_k"))"
+    case $_dc_st:$_dc_s in
+      :*) ;;
+      optional:*) _dc_opt=$((_dc_opt + 1)) ;;
+      ok:*) _dc_ok=$((_dc_ok + 1)) ;;
+      tool:runtime) _dc_bad=1; bad "cannot probe $_dc_k $_dc_a: $_dc_t" ;;
+      tool:test) warn "cannot probe test dep $_dc_k $_dc_a: $_dc_t" ;;
+      missing:runtime) _dc_bad=1
+        bad "missing runtime dep: $(deps_want "$_dc_k" "$_dc_a" "$_dc_p")" ;;
+      missing:test)
+        warn "missing test dep: $(deps_want "$_dc_k" "$_dc_a" "$_dc_p")" ;;
+    esac
+  done <<DEPS
+$(printf '%s\n' "$_dc_l" | deps_scan)
+DEPS
+  [ "$_dc_bad" = 1 ] ||
+    ok "$_dc_ok runtime and test deps present; $_dc_opt optional not probed"
+  return 0
+}
+
 do_check() {
   _STAGE='check header'
   echo "== $PKG (boot cosmetics: grub menu + plymouth splash) =="
+  _STAGE='system deps'; deps_check
   _any=
   _STAGE='grub assertions'
   if _has_grub; then grub_check; _any=1
@@ -1194,13 +1230,17 @@ do_check() {
   [ -n "$_any" ] || ok "neither grub nor plymouth present"
 }
 
-_U="usage: setup.sh [install|uninstall|check|ack-crashes|test|version]"
+_U="usage: setup.sh [install|uninstall|check|ack-crashes|test|deps|version]"
 case "${1:-install}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   check)     do_check; _reported=1; exit "$RC" ;;
   ack-crashes) crash_ack ;;
   test)      exec sh "$_root/test/run" ;;
+  deps)      _reported=1
+             [ "$#" = 1 ] || { echo "setup.sh: deps takes no option" >&2
+                               exit 1; }
+             deps_lines < "$BS_DEPS_LIST" || exit 1 ;;
   version)   echo "$PKG $VERSION" ;;
   -h|--help|help) echo "$_U" ;;
   *) echo "setup.sh: unknown command '${1:-}'" >&2; echo "$_U" >&2
