@@ -33,6 +33,7 @@ the initramfs + `grub.cfg`.
     ./setup.sh ack-crashes # acknowledge the plymouthd crashes check warned of
     ./setup.sh test        # the in-repo stub suite (no root, nothing touched)
     ./setup.sh deps        # the system dependencies, one per line
+    ./setup.sh deps install # install the missing ones (sudo apt-get)
 
 `install` is idempotent because every piece is cmp/size/stamp-gated, so a
 settled box
@@ -40,8 +41,12 @@ is a no-op and the initramfs/`grub.cfg` regenerate only on a change. It needs
 sudo for the system installs. The system dependencies have one list,
 `share/deps` (`deps` prints it): Plymouth, ImageMagick, systemd-coredump and
 python3 at runtime, bubblewrap, git and shellcheck for the tests. `check`
-FAILs on a missing runtime one, naming its package, and warns on a test one;
-`install` still degrades with a note, and never installs a package itself.
+FAILs on a missing runtime one, naming its package and the remedy, and
+warns on a test one. `deps install [runtime|test|optional...]` (default
+runtime) says what is missing, then runs `sudo apt-get install`. `install`
+checks the runtime ones first: on a terminal it offers to install them, off
+one it names that command and fails, and under a provisioner (which sets
+`DEPS_INTEGRATOR`) it only warns.
 plymouth-label (the splash's text) is not in the list: it ships only a
 plugin under a multiarch library path, which the list has no way to probe.
 A box without GRUB or without Plymouth simply skips that half.

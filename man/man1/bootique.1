@@ -4,6 +4,9 @@ bootique \- boot-cosmetics suite: a GRUB menu theme + a Plymouth boot splash
 .SH SYNOPSIS
 .B ./setup.sh
 .RB [ install | uninstall | check | ack-crashes | test | deps | version ]
+.br
+.B ./setup.sh deps install
+.RB [ runtime | test | optional ...]
 .SH DESCRIPTION
 bootique is a boot-cosmetics suite: a GRUB menu theme and a Plymouth boot splash
 that share one photo and one palette, so a machine looks like itself from
@@ -20,8 +23,7 @@ with sudo and rebuilds the initramfs and
 .PP
 The install is idempotent: every piece is cmp/size/stamp-gated, so a settled box
 is a no-op and the initramfs and grub.cfg regenerate only when something
-changed. A box lacking GRUB or lacking Plymouth skips that half; a missing
-optional dependency (ImageMagick) degrades with a note.
+changed. A box lacking GRUB or lacking Plymouth skips that half.
 .SH COMMANDS
 .TP
 .B install
@@ -29,7 +31,13 @@ Place the GRUB theme (background, the selection bar + frame, theme.txt, the
 GRUB_THEME and menu-mode drop-in, quiet_boot; fonts an older version generated
 are removed) and the Plymouth theme (the theme
 files, the default.plymouth alternative, the quiet-splash drop-in, early-KMS),
-then regenerate the initramfs and grub.cfg as needed.
+then regenerate the initramfs and grub.cfg as needed. It first probes the
+runtime dependencies: a missing one is installed on a terminal (as
+.B deps install
+does), fails the install naming that command off one, and only warns under
+a provisioner
+.RB ( DEPS_INTEGRATOR
+set).
 .TP
 .B uninstall
 Remove the drop-ins and both theme dirs and regenerate, reverting to a plain
@@ -63,9 +71,20 @@ Print the system dependencies from
 .IR share/deps ,
 one per line as
 .IR "scope kind arg package" .
-It takes no option. A provisioner installs from it;
+A provisioner installs from it;
 .B check
-fails on a missing runtime one and warns on a missing test one.
+fails on a missing runtime one, naming the remedy, and warns on a missing
+test one.
+.TP
+.BR "deps install " [ runtime | test | optional ...]
+Install the missing dependencies of those scopes (default runtime): say what
+is missing and that it needs root, then run
+.BR "sudo apt-get install" .
+A dependency no apt package provides is named with its note from
+.IR share/deps .
+Any other word after
+.B deps
+is refused.
 .TP
 .B version
 Print the package name and version.

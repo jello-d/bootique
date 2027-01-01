@@ -12,6 +12,9 @@
 #   ./setup.sh ack-crashes  acknowledge plymouthd crashes check warned about
 #   ./setup.sh test       run the in-repo suite (test/run)
 #   ./setup.sh deps       the system deps (share/deps), one per line
+#   ./setup.sh deps install [runtime|test|optional...]
+#                         install the missing ones (default runtime) with
+#                         sudo apt-get; `install` offers it
 #   ./setup.sh version    the packaged version
 #
 # POSIX sh. sudo for privileged steps. Each piece is cmp/size/stamp-gated, so a
@@ -1137,6 +1140,10 @@ regen() {
 }
 
 do_install() {
+  # Deps first, before anything is placed: on a terminal the missing ones
+  # are installed (sudo asks); off one the command is named and this fails.
+  # Under an integrator (DEPS_INTEGRATOR) a miss only warns.
+  deps_ensure "$BS_DEPS_LIST" "$0" || { _reported=1; return 1; }
   _did=
   if _has_grub; then grub_install; _did=1
   else echo "$PKG: grub-mkconfig absent; skipping the grub theme"; fi
@@ -1186,10 +1193,11 @@ do_uninstall() {
 # deps_check: share/deps probed (shared-notes _install-placement.md,
 # "setup.sh deps"), rendered by the canonical deps_report: a missing runtime
 # dep FAILs naming its package, a missing test dep WARNs, optional ones are
-# counted, never probed. Reports, never installs: the integrator does that.
+# counted, never probed. Reports, never installs: its FAIL names the remedy
+# (`deps install`), and the integrator installs.
 # Its lines are plain, never coloured (the library's own form).
 deps_check() {
-  deps_report "$BS_DEPS_LIST" '  ' || RC=1
+  deps_report "$BS_DEPS_LIST" '  ' "$0" || RC=1
   return 0
 }
 
@@ -1211,16 +1219,29 @@ do_check() {
 }
 
 _U="usage: setup.sh [install|uninstall|check|ack-crashes|test|deps|version]"
+_U="$_U
+       setup.sh deps install [runtime|test|optional...]"
+# _deps_verb deps [install [scope...]]: the list, or installing from it
+# (deps_install: what is missing, that root is needed, then sudo apt-get).
+# Any other argument is refused with 1: 2 would read as "not adopted".
+_deps_verb() {
+  [ "$#" -gt 1 ] || { deps_lines < "$BS_DEPS_LIST"; return; }
+  [ "$2" = install ] || {
+    echo "setup.sh: deps takes only 'install' ('$2'): one list" >&2; exit 1; }
+  shift 2
+  for _ds; do
+    case $_ds in runtime|test|optional) ;;
+      *) echo "setup.sh: deps install: no scope '$_ds'" >&2; exit 1 ;; esac
+  done
+  deps_install "$BS_DEPS_LIST" "$@"
+}
 case "${1:-install}" in
   install)   do_install ;;
   uninstall) do_uninstall ;;
   check)     do_check; _reported=1; exit "$RC" ;;
   ack-crashes) crash_ack ;;
   test)      exec sh "$_root/test/run" ;;
-  deps)      _reported=1
-             [ "$#" = 1 ] || { echo "setup.sh: deps takes no option" >&2
-                               exit 1; }
-             deps_lines < "$BS_DEPS_LIST" || exit 1 ;;
+  deps)      _reported=1; _deps_verb "$@" || exit 1 ;;
   version)   echo "$PKG $VERSION" ;;
   -h|--help|help) echo "$_U" ;;
   *) echo "setup.sh: unknown command '${1:-}'" >&2; echo "$_U" >&2

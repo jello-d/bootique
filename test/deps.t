@@ -6,6 +6,9 @@
 #   - check: a missing runtime dep FAILs naming its package (or saying it is
 #     not apt), a missing test dep WARNs, optional deps are never probed, a
 #     failing list claims no OK, a malformed list is named;
+#   - deps install: a bad scope exits 1, a miss is one sudo apt-get that
+#     says it needs root; install off a terminal fails naming that command
+#     and runs no apt, under an integrator it only warns;
 #   - need_dep: present returns, missing skips naming the package from the
 #     list, undeclared fails.
 # check runs with grub and plymouth made absent, so only its deps stage
@@ -83,4 +86,55 @@ case $_rc:$(cat "$T/o") in
   *) fail "need_dep accepted an undeclared dep (exit $_rc): $(cat "$T/o")" ;;
 esac
 
-pass "deps: the verb, the usage exit, check's deps stage, need_dep"
+# check's FAIL names the remedy, the one command that installs
+printf 'runtime cmd no-such-r pkg-r\n' > "$L"
+_o=$(chk) || :
+case $_o in *"run: $S deps install (it needs root"*) ;;
+  *) fail "check's runtime FAIL did not name the remedy: $_o" ;; esac
+
+# --- deps install, and install's deps hook (deps_install, deps_ensure) ------
+# One runtime dep, a file the stub apt-get creates; sudo and apt only log.
+# The stub sudo clears the env as the real one does, so the stubs take their
+# paths baked in. install runs with grub and plymouth absent: it places
+# nothing, so a hook that lets it through touches no system path.
+D=$T/dstub DLOG=$T/dlog DHAVE=$T/dhave
+mkdir -p "$D"
+printf '%s\n' '#!/bin/sh' "echo \"apt-get \$*\" >> '$DLOG'" 'shift' \
+  "for p; do : > '$DHAVE'-\"\${p#pkg-}\"; done" > "$D/apt-get"
+# shellcheck disable=SC2016  # the stub's body expands when the stub runs
+printf '%s\n' '#!/bin/sh' "echo \"sudo \$*\" >> '$DLOG'" \
+  'exec env -i PATH="$PATH" HOME="$HOME" "$@"' > "$D/sudo"
+chmod +x "$D/apt-get" "$D/sudo"
+printf 'runtime file %s-a pkg-a\n' "$DHAVE" > "$T/dlist"
+di() {   # setup.sh off a terminal, the stubs first on PATH, the list a seam
+  env -i PATH="$D:/usr/bin:/bin" HOME="$T" NO_COLOR=1 \
+    BS_DEPS_LIST="$T/dlist" GRUB_MKCONFIG=no-such-grub-mkconfig \
+    BS_THEMEDIR="$T/none/bootique" ${DI_INT:+DEPS_INTEGRATOR="$DI_INT"} \
+    sh "$S" "$@" < /dev/null
+}
+_rc=0; di deps install bogus >/dev/null 2>&1 || _rc=$?
+[ "$_rc" = 1 ] || fail "deps install took a bad scope (exit $_rc)"
+[ ! -e "$DLOG" ] || fail "deps install with a bad scope ran apt"
+rm -f "$DLOG" "$DHAVE-a"
+di deps install > "$T/di.out" 2>&1 \
+  || fail "deps install failed: $(cat "$T/di.out")"
+[ -e "$DHAVE-a" ] || fail "deps install did not install the missing dep"
+grep -qx 'sudo apt-get install pkg-a' "$DLOG" \
+  || fail "deps install was not one sudo apt-get: $(cat "$DLOG")"
+grep -q 'needs root' "$T/di.out" \
+  || fail "deps install did not say root is needed: $(cat "$T/di.out")"
+rm -f "$DLOG" "$DHAVE-a"
+_rc=0; _o=$(di install 2>&1) || _rc=$?
+[ "$_rc" = 1 ] \
+  || fail "an install off a terminal with a dep missing exited $_rc: $_o"
+case $_o in *'deps install (it needs root'*) ;;
+  *) fail "the failed install did not name the command: $_o" ;; esac
+case $_o in *ABORTED*) fail "the failed install read as a bug: $_o" ;; esac
+[ ! -e "$DLOG" ] || fail "an install off a terminal ran apt"
+_o=$(DI_INT=drydock di install 2>&1) \
+  || fail "under an integrator, a missing dep failed the install: $_o"
+case $_o in *'WARNING: missing runtime dep'*) ;;
+  *) fail "under an integrator, the miss was not named: $_o" ;; esac
+[ ! -e "$DLOG" ] || fail "an install under an integrator ran apt"
+
+pass "deps: the verb and deps install, the install hook, check, need_dep"
