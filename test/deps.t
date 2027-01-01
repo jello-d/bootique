@@ -106,10 +106,14 @@ printf '%s\n' '#!/bin/sh' "echo \"sudo \$*\" >> '$DLOG'" \
   'exec env -i PATH="$PATH" HOME="$HOME" "$@"' > "$D/sudo"
 chmod +x "$D/apt-get" "$D/sudo"
 printf 'runtime file %s-a pkg-a\n' "$DHAVE" > "$T/dlist"
+# The system is a seam too: these cases assert the apt path, whatever box
+# the suite runs on.
+printf 'ID=ubuntu\nID_LIKE=debian\n' > "$T/os-release"
 di() {   # setup.sh off a terminal, the stubs first on PATH, the list a seam
   env -i PATH="$D:/usr/bin:/bin" HOME="$T" NO_COLOR=1 \
     BS_DEPS_LIST="$T/dlist" GRUB_MKCONFIG=no-such-grub-mkconfig \
-    BS_THEMEDIR="$T/none/bootique" ${DI_INT:+DEPS_INTEGRATOR="$DI_INT"} \
+    BS_THEMEDIR="$T/none/bootique" DEPS_OS_RELEASE="$T/os-release" \
+    ${DI_INT:+DEPS_INTEGRATOR="$DI_INT"} \
     sh "$S" "$@" < /dev/null
 }
 _rc=0; di deps install bogus >/dev/null 2>&1 || _rc=$?
