@@ -1184,32 +1184,12 @@ do_uninstall() {
 }
 
 # deps_check: share/deps probed (shared-notes _install-placement.md,
-# "setup.sh deps"). A missing runtime dep FAILs naming its package, a
-# missing test dep WARNs, optional ones are counted, never probed. Reports,
-# never installs: the integrator does that.
+# "setup.sh deps"), rendered by the canonical deps_report: a missing runtime
+# dep FAILs naming its package, a missing test dep WARNs, optional ones are
+# counted, never probed. Reports, never installs: the integrator does that.
+# Its lines are plain, never coloured (the library's own form).
 deps_check() {
-  if ! _dc_l=$(deps_lines < "$BS_DEPS_LIST"); then
-    bad "share/deps is malformed (above): no dep probed"; return 0
-  fi
-  _dc_ok=0; _dc_opt=0; _dc_bad=0
-  while read -r _dc_st _dc_s _dc_k _dc_a _dc_p; do
-    _dc_t="its tool is missing (install $(deps_tool_pkg "$_dc_k"))"
-    case $_dc_st:$_dc_s in
-      :*) ;;
-      optional:*) _dc_opt=$((_dc_opt + 1)) ;;
-      ok:*) _dc_ok=$((_dc_ok + 1)) ;;
-      tool:runtime) _dc_bad=1; bad "cannot probe $_dc_k $_dc_a: $_dc_t" ;;
-      tool:test) warn "cannot probe test dep $_dc_k $_dc_a: $_dc_t" ;;
-      missing:runtime) _dc_bad=1
-        bad "missing runtime dep: $(deps_want "$_dc_k" "$_dc_a" "$_dc_p")" ;;
-      missing:test)
-        warn "missing test dep: $(deps_want "$_dc_k" "$_dc_a" "$_dc_p")" ;;
-    esac
-  done <<DEPS
-$(printf '%s\n' "$_dc_l" | deps_scan)
-DEPS
-  [ "$_dc_bad" = 1 ] ||
-    ok "$_dc_ok runtime and test deps present; $_dc_opt optional not probed"
+  deps_report "$BS_DEPS_LIST" '  ' || RC=1
   return 0
 }
 

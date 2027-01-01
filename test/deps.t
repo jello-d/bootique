@@ -62,7 +62,7 @@ case $_rc:$_o in
 printf 'runtime deb x y\n' > "$L"
 _rc=0; _o=$(chk) || _rc=$?
 case $_rc:$_o in
-  1:*"unknown kind 'deb'"*"[FAIL] share/deps is malformed"*) ;;
+  1:*"unknown kind 'deb'"*"[FAIL] list is malformed"*) ;;
   *) fail "a malformed list was not named (exit $_rc): $_o" ;; esac
 
 # --- need_dep: present, missing naming its package, undeclared --------------
